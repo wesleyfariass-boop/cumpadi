@@ -59,6 +59,13 @@ nav.baixo a.ativo { color: #d92323; }
 .muted { color: #6f6a5e; font-size: 14px; }
 .alerta { border: 2px solid #d92323; background: #fff; border-radius: 14px; padding: 14px; margin-bottom: 12px; animation: pisca 1s infinite alternate; }
 @keyframes pisca { from { box-shadow: 0 0 0 0 rgba(217,35,35,.0); } to { box-shadow: 0 0 0 6px rgba(217,35,35,.25); } }
+/* Sugestões de pontos de referência enquanto digita o destino ou a origem. */
+.sugestoes-box { position: relative; }
+.sugestoes { position: absolute; left: 0; right: 0; top: calc(100% + 4px); background: #fff; border: 1px solid #e3ddd0; border-radius: 10px; box-shadow: 0 6px 18px rgba(28,26,23,.15); max-height: 230px; overflow-y: auto; z-index: 30; }
+.sugestoes button { display: block; width: 100%; text-align: left; background: none; border: none; border-bottom: 1px solid #efe9dd; padding: 10px 12px; font-size: 15px; font-family: inherit; cursor: pointer; color: #1c1a17; }
+.sugestoes button:last-child { border-bottom: none; }
+.sugestoes button b { display: block; }
+.sugestoes button small { color: #6f6a5e; font-size: 12px; }
 /* Bate-papo da corrida: lista de mensagens com rolagem e linha de envio. */
 .chat-msgs { max-height: 220px; overflow-y: auto; margin: 8px 0; }
 .chat-msg { margin: 6px 0; padding: 8px 10px; border-radius: 10px; background: #efe9dd; font-size: 14px; }

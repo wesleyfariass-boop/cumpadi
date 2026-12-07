@@ -46,16 +46,12 @@ function msg(html, ok) {
 
 function pontoOrigem() {
   if (minhaLocal) return { lat: minhaLocal.lat, lng: minhaLocal.lng, label: 'Minha localização' };
-  // Manda o id do ponto junto: o servidor usa a coordenada salva
-  // do ponto (sem depender do Nominatim achar o nome) e só usa o
-  // texto como reserva se o id for desconhecido. O texto continua
-  // indo junto pra compatibilidade com o formato antigo.
-  if (pontoOrigemSel) return { pointId: pontoOrigemSel.id, text: pontoOrigemSel.address, label: pontoOrigemSel.name };
+  if (pontoOrigemSel) return { text: pontoOrigemSel.address, label: pontoOrigemSel.name };
   return { text: $('#origem').value.trim() };
 }
 
 function pontoDestino() {
-  if (pontoDestinoSel) return { pointId: pontoDestinoSel.id, text: pontoDestinoSel.address, label: pontoDestinoSel.name };
+  if (pontoDestinoSel) return { text: pontoDestinoSel.address, label: pontoDestinoSel.name };
   return { text: $('#destino').value.trim() };
 }
 
@@ -113,14 +109,67 @@ function escolherPonto(sel, input, qual) {
 $('#pontoOrigem').addEventListener('change', () => escolherPonto('#pontoOrigem', '#origem', 'origem'));
 $('#pontoDestino').addEventListener('change', () => escolherPonto('#pontoDestino', '#destino', 'destino'));
 
+/* Sugestões visíveis enquanto digita: ao digitar no destino (ou na
+ * origem), aparecem os pontos de referência que combinam com o que
+ * foi digitado; tocar numa sugestão escolhe o ponto, igual ao
+ * seletor. A lista é só um atalho — digitar a rua continua valendo. */
+
+function normalizarTexto(s) {
+  return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+}
+
+function filtrarPontos(lista, texto, limite) {
+  const q = normalizarTexto(texto).trim();
+  if (!q) return [];
+  return (lista || []).filter((p) => normalizarTexto(p.name).includes(q)).slice(0, limite || 6);
+}
+
+function esconderSugestoes(qual) {
+  const el = qual === 'origem' ? $('#sugOrigem') : $('#sugDestino');
+  if (el) el.classList.add('hidden');
+}
+
+function mostrarSugestoes(qual) {
+  const input = qual === 'origem' ? $('#origem') : $('#destino');
+  const box = qual === 'origem' ? $('#sugOrigem') : $('#sugDestino');
+  if (!input || !box) return;
+  const lista = filtrarPontos(pontos, input.value);
+  if (!lista.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+  box.innerHTML = '';
+  for (const p of lista) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.innerHTML = `<b>${esc(p.name)}</b><small>${esc(p.type)} · ${esc(p.area)}</small>`;
+    // mousedown (não click): o toque entra antes do blur esconder a lista.
+    b.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      const sel = qual === 'origem' ? '#pontoOrigem' : '#pontoDestino';
+      $(sel).value = p.id;
+      escolherPonto(sel, qual === 'origem' ? '#origem' : '#destino', qual);
+      esconderSugestoes(qual);
+      input.focus();
+    });
+    box.appendChild(b);
+  }
+  box.classList.remove('hidden');
+}
+
 /* Digitou a rua à mão depois de escolher um ponto: o ponto sai,
  * vale o que ele digitou. */
 $('#origem').addEventListener('input', () => {
   if (pontoOrigemSel) { pontoOrigemSel = null; $('#pontoOrigem').value = ''; }
+  mostrarSugestoes('origem');
 });
 $('#destino').addEventListener('input', () => {
   if (pontoDestinoSel) { pontoDestinoSel = null; $('#pontoDestino').value = ''; }
+  mostrarSugestoes('destino');
 });
+$('#origem').addEventListener('focus', () => mostrarSugestoes('origem'));
+$('#destino').addEventListener('focus', () => mostrarSugestoes('destino'));
+$('#origem').addEventListener('blur', () => setTimeout(() => esconderSugestoes('origem'), 150));
+$('#destino').addEventListener('blur', () => setTimeout(() => esconderSugestoes('destino'), 150));
+$('#origem').addEventListener('keydown', (e) => { if (e.key === 'Escape') esconderSugestoes('origem'); });
+$('#destino').addEventListener('keydown', (e) => { if (e.key === 'Escape') esconderSugestoes('destino'); });
 
 /* Foto do passageiro (opcional): redimensiona no celular antes de
  * enviar — no máximo 256 px no lado maior, JPEG 0.8 — pra ficar
@@ -379,6 +428,8 @@ $('#btnApagarPerfil').onclick = () => {
   pontoDestinoSel = null;
   $('#pontoOrigem').value = '';
   $('#pontoDestino').value = '';
+  esconderSugestoes('origem');
+  esconderSugestoes('destino');
   $('#nome').value = '';
   $('#fone').value = '';
   $('#origem').value = '';
@@ -405,6 +456,7 @@ $('#btnLocal').onclick = () => {
       // GPS vale pra origem: se tinha um ponto escolhido, ele sai.
       pontoOrigemSel = null;
       $('#pontoOrigem').value = '';
+      esconderSugestoes('origem');
       $('#origem').value = '📍 Minha localização (GPS)';
       $('#origem').disabled = true;
       msg('Localização pegada. Agora digite o destino.', true);
@@ -519,21 +571,21 @@ async function acompanhar() {
     chatWaitUntil = r.waitUntil || null;
     if (chatAberto) carregarChat();
     tickEspera();
-    // Pagamento só no fim da corrida: mostra o valor final com o
-    // copia-e-cola Pix ou o valor em dinheiro. A imagem do QR Code
-    // fica SÓ no painel do motorista — aqui o passageiro paga pelo
-    // copia-e-cola, sem a imagem do QR e sem a chave em texto.
+    // Pagamento só no fim da corrida: mostra o valor final com o Pix
+    // (QR Code + copia-e-cola) ou o valor em dinheiro.
     const pag = $('#acPix');
     if (r.status === 'finished' && r.payment) {
       pag.classList.remove('hidden');
       if (r.payment.status === 'paid') {
         pag.innerHTML = `<div class="ok">✓ Pagamento confirmado. Obrigado!</div>`;
-      } else if (r.payment.method === 'pix' && r.payment.pixPayload) {
+      } else if (r.payment.method === 'pix' && r.payment.qr) {
         pag.innerHTML = `<div class="card" style="text-align:center">
           <b>Pague ${BRL(r.payment.amount)} no Pix</b><br>
+          <img src="${r.payment.qr}" alt="QR Code Pix" style="width:200px;height:200px;margin:8px 0">
           <p class="muted">Ou copie o código Pix:</p>
           <input id="pixCopia" readonly value="${r.payment.pixPayload}" style="font-size:11px">
-          <button class="btn verde pequeno" id="btnCopiarPix">Copiar código Pix</button></div>`;
+          <button class="btn verde pequeno" id="btnCopiarPix">Copiar código Pix</button>
+          <p class="muted">Chave Pix: ${r.payment.pixKey}</p></div>`;
         const btn = document.getElementById('btnCopiarPix');
         if (btn) btn.onclick = () => {
           const inp = document.getElementById('pixCopia');
@@ -641,6 +693,8 @@ $('#btnNova').onclick = () => {
   pontoDestinoSel = null;
   $('#pontoOrigem').value = '';
   $('#pontoDestino').value = '';
+  esconderSugestoes('origem');
+  esconderSugestoes('destino');
   $('#foto').value = '';
   $('#fotoPreview').src = '';
   $('#fotoBox').classList.add('hidden');
