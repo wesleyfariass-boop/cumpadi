@@ -147,6 +147,38 @@ function requireOwner(req, res, next) {
   next();
 }
 
+/* Senha do passageiro: mesmo approach do login do dono (sha256,
+ * sem guardar a senha em texto), com o telefone misturado no hash
+ * pra uma senha igual não dar o mesmo hash em duas contas. */
+function passengerHash(phone, password) {
+  return sha256(`${phone}:${password}`);
+}
+
+/* Login do passageiro: o token carrega role 'passenger' e o
+ * telefone da conta. O passageiro só enxerga o próprio cadastro —
+ * não há como pedir o perfil de outro número. */
+function requirePassenger(req, res, next) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+  const p = verifyToken(token);
+  if (!p || p.role !== 'passenger' || !p.phone) return res.status(401).json({ error: 'Entre na sua conta.' });
+  req.passenger = p;
+  next();
+}
+
+/* Token de passageiro (opcional) que veio com a requisição, ou null.
+ * Usado no pedido de corrida: quando o passageiro logado pede uma
+ * corrida com o próprio número, o pré-cadastro é atualizado com os
+ * dados da corrida. Sem token (convidado), não há atualização de
+ * cadastro que já tenha senha — senão qualquer um poderia mudar o
+ * cadastro de outra pessoa só pedindo uma corrida com o número dela. */
+function passengerToken(req) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+  const p = verifyToken(token);
+  return (p && p.role === 'passenger' && p.phone) ? p : null;
+}
+
 /** Data/hora atuais no fuso. Retorna { date: 'YYYY-MM-DD', hhmm: 'HH:MM' }. */
 function nowInTZ(date = new Date()) {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -307,6 +339,7 @@ async function initDbReal() {
       name TEXT NOT NULL,
       photo TEXT,
       address TEXT,
+      password_hash TEXT,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
@@ -322,6 +355,15 @@ async function initDbReal() {
   // mensagem. Corrida entre cold starts cai nos mesmos códigos do DDL.
   try {
     await pool.query('ALTER TABLE rides ADD COLUMN passenger_photo TEXT');
+  } catch (err) {
+    const code = err && err.code;
+    const msg = String((err && err.message) || '');
+    if (!['42701', '42710', '42P07', '23505'].includes(code) && !/already exists/i.test(msg)) throw err;
+  }
+  // Senha do passageiro (login próprio, adicionado depois do
+  // lançamento): mesma tolerância a coluna duplicada / corrida.
+  try {
+    await pool.query('ALTER TABLE passengers ADD COLUMN password_hash TEXT');
   } catch (err) {
     const code = err && err.code;
     const msg = String((err && err.message) || '');
@@ -425,13 +467,19 @@ function ridePublic(r) {
 }
 
 /* Pré-cadastro do passageiro: lembra nome, foto de perfil e
- * endereço por WhatsApp, pra restaurar o cadastro num aparelho novo.
- * O telefone é a chave — não há login nem senha de passageiro. A
- * foto e o endereço só são atualizados quando a corrida traz um
- * novo; sem foto/endereço novo, o cadastro antigo é mantido. Feito
- * com SELECT + INSERT/UPDATE (em vez de ON CONFLICT) porque a
- * pg-mem dos testes não aceita ON CONFLICT com COALESCE na tabela. */
-async function upsertPassenger({ name, phone, photo, address }) {
+ * endereço por WhatsApp. A foto e o endereço só são atualizados
+ * quando a corrida traz um novo; sem foto/endereço novo, o cadastro
+ * antigo é mantido. Feito com SELECT + INSERT/UPDATE (em vez de ON
+ * CONFLICT) porque a pg-mem dos testes não aceita ON CONFLICT com
+ * COALESCE na tabela.
+ *
+ * SEGURANÇA: se o telefone já tem conta com senha (password_hash),
+ * uma corrida de convidado NÃO atualiza o cadastro — só o próprio
+ * passageiro logado (force=true, telefone do token igual ao da
+ * corrida) pode atualizar. Sem isso, qualquer um mudaria o cadastro
+ * de outra pessoa pedindo uma corrida com o número dela. */
+async function upsertPassenger({ name, phone, photo, address }, opts) {
+  const force = !!(opts && opts.force);
   const { rows } = await pool.query('SELECT * FROM passengers WHERE phone = $1', [phone]);
   if (!rows.length) {
     await pool.query(
@@ -440,6 +488,7 @@ async function upsertPassenger({ name, phone, photo, address }) {
     );
     return;
   }
+  if (rows[0].password_hash && !force) return;
   await pool.query(
     `UPDATE passengers SET name = $2,
        photo = COALESCE($3, photo),
@@ -455,13 +504,156 @@ async function upsertPassenger({ name, phone, photo, address }) {
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
-/** Restaura o pré-cadastro do passageiro pelo WhatsApp (pra um
- *  aparelho novo). Devolve só o cadastro daquele número. */
-app.get('/api/public/profile', asyncHandler(async (req, res) => {
-  const phone = String(req.query.phone || '').replace(/\D/g, '');
-  if (phone.length < 10) return res.status(400).json({ error: 'Informe um WhatsApp válido.' });
+/* ------------------------------------------------------------------ */
+/* Conta do passageiro (login próprio)                                 */
+/*                                                                     */
+/* O pré-cadastro era restaurado só digitando o WhatsApp — qualquer   */
+/* um que soubesse o número via nome, foto e endereço de outra        */
+/* pessoa. Agora o passageiro cria a própria conta (nome, WhatsApp,   */
+/* senha, foto de perfil e endereço) e entra com WhatsApp + senha.    */
+/* O perfil só é devolvido/alterado com o token da própria conta;     */
+/* não há mais restauração por número sem login. A senha nunca é      */
+/* guardada em texto — só o hash sha256, igual ao login do dono.      */
+/* ------------------------------------------------------------------ */
+
+/** Passageiro cria a própria conta. Se o número já tem cadastro de
+ *  corrida de convidado (sem senha), o cadastro é aproveitado:
+ *  a senha é definida e nome, foto e endereço antigos são mantidos. */
+app.post('/api/passenger/register', asyncHandler(async (req, res) => {
+  const b = req.body || {};
+  const name = String(b.name || '').trim();
+  const phone = String(b.phone || '').trim().replace(/\D/g, '');
+  const password = String(b.password || '');
+  if (!name || phone.length < 10) {
+    return res.status(400).json({ error: 'Informe seu nome e um WhatsApp válido.' });
+  }
+  if (password.length < 4) {
+    return res.status(400).json({ error: 'Crie uma senha com pelo menos 4 letras ou números.' });
+  }
+  let photo = null;
+  try {
+    photo = validatePhoto(b.photo);
+  } catch (e) {
+    if (e.message === 'foto_grande') {
+      return res.status(400).json({ error: 'Foto muito grande. Tire outra foto.' });
+    }
+    return res.status(400).json({ error: 'Foto inválida. Envie uma foto JPG ou PNG.' });
+  }
+  const address = typeof b.address === 'string' ? b.address.trim().slice(0, 200) || null : null;
+  const hash = passengerHash(phone, password);
   const { rows } = await pool.query('SELECT * FROM passengers WHERE phone = $1', [phone]);
+  if (rows.length && rows[0].password_hash) {
+    return res.status(409).json({ error: 'Esse WhatsApp já tem uma conta. Entre com sua senha.' });
+  }
+  if (rows.length) {
+    await pool.query(
+      `UPDATE passengers SET name = $2, password_hash = $3,
+         photo = COALESCE($4, photo), address = COALESCE($5, address),
+         updated_at = NOW() WHERE phone = $1`,
+      [phone, name, hash, photo, address]
+    );
+  } else {
+    await pool.query(
+      'INSERT INTO passengers (phone, name, photo, address, password_hash, updated_at) VALUES ($1, $2, $3, $4, $5, NOW())',
+      [phone, name, photo, address, hash]
+    );
+  }
+  const token = signToken({ role: 'passenger', phone, exp: Date.now() + 30 * 24 * 3600 * 1000 });
+  const { rows: fresh } = await pool.query('SELECT * FROM passengers WHERE phone = $1', [phone]);
+  res.status(201).json({
+    token,
+    name: fresh[0].name,
+    phone: fresh[0].phone,
+    photo: fresh[0].photo || null,
+    address: fresh[0].address || null,
+  });
+}));
+
+/** Passageiro entra com WhatsApp + senha. */
+app.post('/api/passenger/login', asyncHandler(async (req, res) => {
+  const b = req.body || {};
+  const phone = String(b.phone || '').trim().replace(/\D/g, '');
+  const password = String(b.password || '');
+  const { rows } = await pool.query('SELECT * FROM passengers WHERE phone = $1', [phone]);
+  if (!rows.length || !rows[0].password_hash) {
+    return res.status(401).json({ error: 'WhatsApp ou senha errada.' });
+  }
+  if (!safeEqual(passengerHash(phone, password), rows[0].password_hash)) {
+    return res.status(401).json({ error: 'WhatsApp ou senha errada.' });
+  }
+  const token = signToken({ role: 'passenger', phone, exp: Date.now() + 30 * 24 * 3600 * 1000 });
+  res.json({
+    token,
+    name: rows[0].name,
+    phone: rows[0].phone,
+    photo: rows[0].photo || null,
+    address: rows[0].address || null,
+  });
+}));
+
+/** O próprio perfil (só com o login dele). */
+app.get('/api/passenger/profile', requirePassenger, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM passengers WHERE phone = $1', [req.passenger.phone]);
   if (!rows.length) return res.status(404).json({ error: 'Cadastro não encontrado.' });
+  res.json({
+    name: rows[0].name,
+    phone: rows[0].phone,
+    photo: rows[0].photo || null,
+    address: rows[0].address || null,
+  });
+}));
+
+/** O passageiro edita o próprio cadastro (nome, foto, endereço).
+ *  Foto e endereço: ausente mantém, null limpa, valor novo troca. */
+app.put('/api/passenger/profile', requirePassenger, asyncHandler(async (req, res) => {
+  const b = req.body || {};
+  const name = typeof b.name === 'string' ? b.name.trim() : undefined;
+  if (name !== undefined && !name) {
+    return res.status(400).json({ error: 'Informe seu nome.' });
+  }
+  let photo;
+  let photoSet = false;
+  if (b.photo !== undefined) {
+    photoSet = true;
+    if (b.photo === null || b.photo === '') {
+      photo = null;
+    } else {
+      try {
+        photo = validatePhoto(b.photo);
+      } catch (e) {
+        if (e.message === 'foto_grande') {
+          return res.status(400).json({ error: 'Foto muito grande. Tire outra foto.' });
+        }
+        return res.status(400).json({ error: 'Foto inválida. Envie uma foto JPG ou PNG.' });
+      }
+    }
+  }
+  let address;
+  let addressSet = false;
+  if (b.address !== undefined) {
+    addressSet = true;
+    address = typeof b.address === 'string' ? b.address.trim().slice(0, 200) || null : null;
+  }
+  const sets = [];
+  const vals = [req.passenger.phone];
+  if (name !== undefined) {
+    vals.push(name);
+    sets.push(`name = $${vals.length}`);
+  }
+  if (photoSet) {
+    vals.push(photo);
+    sets.push(`photo = $${vals.length}`);
+  }
+  if (addressSet) {
+    vals.push(address);
+    sets.push(`address = $${vals.length}`);
+  }
+  if (!sets.length) {
+    return res.status(400).json({ error: 'Nada pra salvar.' });
+  }
+  sets.push('updated_at = NOW()');
+  await pool.query(`UPDATE passengers SET ${sets.join(', ')} WHERE phone = $1`, vals);
+  const { rows } = await pool.query('SELECT * FROM passengers WHERE phone = $1', [req.passenger.phone]);
   res.json({
     name: rows[0].name,
     phone: rows[0].phone,
@@ -538,9 +730,13 @@ app.post('/api/rides', asyncHandler(async (req, res) => {
      dest.label, dest.lat, dest.lng, Math.round(km * 100) / 100, price, s.farePerKm, payment]
   );
   // Atualiza o pré-cadastro com os dados desta corrida. Se falhar, a
-  // corrida continua valendo — o cadastro é só um atalho.
+  // corrida continua valendo — o cadastro é só um atalho. Só o
+  // passageiro logado com o próprio número atualiza um cadastro que
+  // já tem senha; corrida de convidado não mexe em cadastro com senha.
+  const pToken = passengerToken(req);
+  const forceUpsert = !!(pToken && pToken.phone === phone);
   try {
-    await upsertPassenger({ name, phone, photo, address });
+    await upsertPassenger({ name, phone, photo, address }, { force: forceUpsert });
   } catch (e) {
     // eslint-disable-next-line no-console
     console.error('pré-cadastro não salvo:', e.message);
