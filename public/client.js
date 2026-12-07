@@ -7,11 +7,15 @@ let minhaLocal = null;      // {lat, lng} do GPS
 let estimativa = null;      // {origin, destination, km, price}
 let fotoDataUrl = null;     // foto de PERFIL do passageiro (opcional), já redimensionada
 let perfilAtual = null;     // pré-cadastro salvo: {nome, fone, foto, endereco}
+let perfilConta = null;     // perfil da CONTA logada (vem do servidor)
+let contaToken = localStorage.getItem('cumpadi-conta-token') || null;
 let corridaId = localStorage.getItem('cumpadi-corrida') || null;
 let timer = null;
 
 async function api(path, opts) {
-  const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...(opts || {}) });
+  const headers = { 'Content-Type': 'application/json' };
+  if (contaToken) headers.Authorization = 'Bearer ' + contaToken;
+  const r = await fetch(path, { headers, ...(opts || {}) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'Erro. Tente de novo.');
   return j;
@@ -77,12 +81,140 @@ $('#btnRemoverFoto').onclick = () => {
 /* ------------------------------------------------------------------ */
 /* Pré-cadastro do passageiro: nome, WhatsApp, foto de perfil e        */
 /* endereço (o endereço de casa, que vira a origem da próxima         */
-/* corrida). Salvo no aparelho (localStorage) e, quando ele pede uma   */
-/* corrida, também no servidor por WhatsApp — pra restaurar o          */
-/* cadastro num aparelho novo. Sem login e sem senha: o cadastro é     */
-/* opcional, e quem não salva pede a corrida digitando tudo, como      */
-/* antes.                                                              */
+/* corrida). Salvo no aparelho (localStorage) pra quem pede sem        */
+/* conta. Quem tem conta, o cadastro fica no servidor e só ele vê     */
+/* com a própria senha — o cadastro NÃO volta mais só digitando o      */
+/* número, pra ninguém ver os dados de outra pessoa.                   */
 /* ------------------------------------------------------------------ */
+
+/* Conta do passageiro (login próprio): cria a conta com nome,
+ * WhatsApp, senha, foto de perfil e endereço; entra com WhatsApp
+ * + senha. O token fica salvo no aparelho e o perfil vem do
+ * servidor — vale em qualquer aparelho, não só neste. */
+function mostrarConta() {
+  const logado = !!contaToken;
+  $('#contaFora').classList.toggle('hidden', logado);
+  $('#contaDentro').classList.toggle('hidden', !logado);
+  if (logado && perfilConta) $('#contaNome').textContent = perfilConta.nome || '';
+}
+
+/* Preenche o formulário com o perfil da conta (nome, WhatsApp, foto
+ * de perfil e endereço como origem). */
+function aplicarPerfilConta(p) {
+  perfilConta = p;
+  if (!p) return;
+  if (p.nome) $('#nome').value = p.nome;
+  if (p.fone) $('#fone').value = p.fone;
+  if (p.endereco) $('#origem').value = p.endereco;
+  if (p.foto) {
+    fotoDataUrl = p.foto;
+    $('#fotoPreview').src = p.foto;
+    $('#fotoBox').classList.remove('hidden');
+    $('#foto').classList.add('hidden');
+  }
+  $('#salvarDados').checked = true;
+  $('#perfilBox').classList.remove('hidden');
+  perfilAtual = { nome: p.nome, fone: p.fone, foto: p.foto, endereco: p.endereco };
+}
+
+async function carregarPerfil() {
+  if (!contaToken) return false;
+  try {
+    const p = await api('/api/passenger/profile');
+    aplicarPerfilConta({ nome: p.name, fone: p.phone, foto: p.photo, endereco: p.address });
+    mostrarConta();
+    return true;
+  } catch (e) {
+    // Token vencido ou inválido: sai da conta e volta pro cadastro
+    // salvo neste aparelho, se houver.
+    sairConta(true);
+    aplicarPerfil();
+    return false;
+  }
+}
+
+function entrarConta(token) {
+  contaToken = token;
+  localStorage.setItem('cumpadi-conta-token', token);
+}
+
+function sairConta(silencioso) {
+  contaToken = null;
+  perfilConta = null;
+  localStorage.removeItem('cumpadi-conta-token');
+  $('#contaNome').textContent = '';
+  mostrarConta();
+  if (!silencioso) {
+    msg('Você saiu da sua conta.');
+    aplicarPerfil();
+  }
+}
+
+function dadosConta() {
+  const nome = $('#nome').value.trim();
+  const fone = $('#fone').value.trim();
+  const senha = $('#senha').value;
+  return { nome, fone, senha };
+}
+
+$('#btnEntrar').onclick = async () => {
+  const { fone, senha } = dadosConta();
+  if (fone.replace(/\D/g, '').length < 10) { msg('Digite seu WhatsApp pra entrar.'); return; }
+  if (!senha) { msg('Digite sua senha.'); return; }
+  try {
+    const r = await api('/api/passenger/login', {
+      method: 'POST',
+      body: JSON.stringify({ phone: fone, password: senha }),
+    });
+    entrarConta(r.token);
+    $('#senha').value = '';
+    await carregarPerfil();
+    msg(`Bem-vindo de volta, ${r.name}! Seus dados já estão preenchidos.`, true);
+  } catch (e) { msg(e.message); }
+};
+
+$('#btnCriarConta').onclick = async () => {
+  const { nome, fone, senha } = dadosConta();
+  if (!nome || fone.replace(/\D/g, '').length < 10) { msg('Informe seu nome e um WhatsApp válido pra criar a conta.'); return; }
+  if (senha.length < 4) { msg('Crie uma senha com pelo menos 4 letras ou números.'); return; }
+  const endereco = (!minhaLocal && $('#origem').value.trim()) ? $('#origem').value.trim() : '';
+  try {
+    const r = await api('/api/passenger/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: nome, phone: fone, password: senha,
+        ...(fotoDataUrl ? { photo: fotoDataUrl } : {}),
+        ...(endereco ? { address: endereco } : {}),
+      }),
+    });
+    entrarConta(r.token);
+    $('#senha').value = '';
+    await carregarPerfil();
+    msg('Conta criada! Seus dados já ficam salvos pra próxima vez.', true);
+  } catch (e) { msg(e.message); }
+};
+
+$('#btnSair').onclick = () => sairConta(false);
+
+/* Salva as mudanças do formulário no cadastro da conta (nome, foto
+ * de perfil e endereço). Só aparece quando ele está logado. */
+$('#btnSalvarPerfil').onclick = async () => {
+  const nome = $('#nome').value.trim();
+  if (!nome) { msg('Informe seu nome.'); return; }
+  const endereco = (!minhaLocal && $('#origem').value.trim()) ? $('#origem').value.trim() : '';
+  try {
+    const p = await api('/api/passenger/profile', {
+      method: 'PUT',
+      body: JSON.stringify({
+        name: nome,
+        ...(fotoDataUrl ? { photo: fotoDataUrl } : {}),
+        ...(endereco ? { address: endereco } : { address: '' }),
+      }),
+    });
+    aplicarPerfilConta({ nome: p.name, fone: p.phone, foto: p.photo, endereco: p.address });
+    msg('Seus dados foram salvos na sua conta.', true);
+  } catch (e) { msg(e.message); }
+};
 
 function lerPerfilSalvo() {
   try {
@@ -161,29 +293,10 @@ $('#btnApagarPerfil').onclick = () => {
   msg('Seus dados foram apagados deste aparelho.');
 };
 
-/* Sem cadastro salvo neste aparelho, tenta restaurar pelo WhatsApp
- * no servidor quando ele digita o número: se já pediu corrida
- * antes, o cadastro volta sozinho. Só preenche o que está vazio. */
-let perfilBuscado = '';
-$('#fone').addEventListener('change', async () => {
-  const fone = $('#fone').value.replace(/\D/g, '');
-  if (fone.length < 10 || perfilBuscado === fone || lerPerfilSalvo()) return;
-  perfilBuscado = fone;
-  try {
-    const p = await api(`/api/public/profile?phone=${fone}`);
-    if (!p || !p.name) return;
-    if (!$('#nome').value.trim()) $('#nome').value = p.name;
-    if (p.photo && !fotoDataUrl) {
-      fotoDataUrl = p.photo;
-      $('#fotoPreview').src = p.photo;
-      $('#fotoBox').classList.remove('hidden');
-      $('#foto').classList.add('hidden');
-    }
-    if (p.address && !$('#origem').value.trim()) $('#origem').value = p.address;
-    salvarPerfil();
-    msg('Achei seu cadastro ✓ — confira seus dados.', true);
-  } catch (e) { /* sem cadastro no servidor: nada a fazer */ }
-});
+/* A restauração do cadastro pelo WhatsApp sem login NÃO existe
+ * mais: o cadastro só volta pra quem entra com a própria senha
+ * (veja carregarPerfil). Sem login, o passageiro pede a corrida
+ * digitando tudo, como convidado. */
 
 $('#btnLocal').onclick = () => {
   if (!navigator.geolocation) { msg('Seu celular não tem localização. Digite o endereço.'); return; }
@@ -341,15 +454,19 @@ $('#btnNova').onclick = () => {
   $('#precoBox').classList.add('hidden');
   estimativa = null;
   msg('');
-  // Volta com o cadastro salvo já preenchido (nome, WhatsApp, foto
-  // de perfil e endereço como origem) — sem pedir tudo de novo.
-  aplicarPerfil();
+  // Volta com o cadastro já preenchido — da conta logada, ou do
+  // cadastro salvo neste aparelho — sem pedir tudo de novo.
+  if (contaToken) carregarPerfil();
+  else aplicarPerfil();
 };
 
 // Se já tem uma corrida em andamento, volta direto pro acompanhamento.
-(function init() {
-  // Pré-cadastro: preenche nome, WhatsApp, foto de perfil e endereço.
-  aplicarPerfil();
+(async function init() {
+  // Conta logada: preenche com o perfil do servidor. Sem conta:
+  // preenche com o pré-cadastro salvo neste aparelho.
+  mostrarConta();
+  if (contaToken) await carregarPerfil();
+  else aplicarPerfil();
   if (corridaId) {
     $('#formCard').classList.add('hidden');
     $('#acompCard').classList.remove('hidden');
