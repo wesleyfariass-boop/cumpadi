@@ -4,7 +4,7 @@ const $ = (s) => document.querySelector(s);
 const BRL = (v) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 let token = localStorage.getItem('cumpadi-token') || null;
-let online = localStorage.getItem('cumpadi-online') !== '0';
+let status = 'off'; // Livre | Em outra corrida | Off — o servidor é quem guarda
 let recusadas = new Set(); // corridas recusadas nesta sessão (não tocam de novo)
 let beepTimer = null;
 let audioCtx = null;
@@ -94,18 +94,19 @@ async function carregar() {
     const ativas = rides.filter((r) => ['accepted', 'arrived', 'on_trip'].includes(r.status));
     const hoje = rides.filter((r) => r.status === 'finished');
 
-    // Alerta de corrida nova (só quando online)
+    // Alerta de corrida nova (só quando Livre)
     const box = $('#alertaBox');
     box.innerHTML = '';
-    if (online && novas.length) {
+    if (status === 'livre' && novas.length) {
       novas.forEach((r) => box.appendChild(cardCorrida(r, true)));
       tocarAlerta(true);
     } else {
       tocarAlerta(false);
-      if (online && !novas.length && !ativas.length) {
+      if (status === 'livre' && !novas.length && !ativas.length) {
         box.innerHTML = '<div class="card"><p class="muted">Nenhuma corrida aguardando. Quando um passageiro pedir, aparece aqui com som.</p></div>';
       }
-      if (!online) box.innerHTML = '<div class="card"><p class="muted">Você está offline. Nenhuma corrida chega enquanto estiver offline.</p></div>';
+      if (status === 'em_corrida') box.innerHTML = '<div class="card"><p class="muted">Você está em outra corrida. Nenhuma corrida nova chega até terminar.</p></div>';
+      if (status === 'off') box.innerHTML = '<div class="card"><p class="muted">Você está off. Nenhuma corrida chega enquanto estiver off.</p></div>';
     }
 
     const cb = $('#corridaBox');
@@ -127,14 +128,23 @@ async function carregar() {
   }
 }
 
-function pintarOnline() {
-  $('#estadoTxt').textContent = online ? 'online' : 'offline';
-  $('#btnOnline').classList.toggle('hidden', online);
-  $('#btnOffline').classList.toggle('hidden', !online);
+const NOME_STATUS = { livre: 'Livre', em_corrida: 'Em outra corrida', off: 'Off' };
+
+function pintarStatus() {
+  $('#estadoTxt').textContent = NOME_STATUS[status] || 'Off';
+  $('#btnLivre').classList.toggle('selecionado', status === 'livre');
+  $('#btnOff').classList.toggle('selecionado', status === 'off');
 }
 
-$('#btnOnline').onclick = () => { online = true; localStorage.setItem('cumpadi-online', '1'); pintarOnline(); carregar(); };
-$('#btnOffline').onclick = () => { online = false; localStorage.setItem('cumpadi-online', '0'); pintarOnline(); carregar(); };
+async function mudarStatus(novo) {
+  const r = await api('/api/driver/status', { method: 'POST', body: JSON.stringify({ status: novo }) });
+  status = r.status;
+  pintarStatus();
+  carregar();
+}
+
+$('#btnLivre').onclick = () => mudarStatus('livre').catch((e) => alert(e.message));
+$('#btnOff').onclick = () => mudarStatus('off').catch((e) => alert(e.message));
 
 $('#btnLogin').onclick = async () => {
   const senha = $('#senha').value;
@@ -159,10 +169,14 @@ function sair() {
 
 $('#btnSair').onclick = sair;
 
-function mostrarPainel() {
+async function mostrarPainel() {
   $('#loginCard').classList.add('hidden');
   $('#painel').classList.remove('hidden');
-  pintarOnline();
+  try {
+    const st = await api('/api/driver/status');
+    status = st.status;
+  } catch { status = 'off'; }
+  pintarStatus();
   carregar();
   setInterval(carregar, 5000);
 }
