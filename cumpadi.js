@@ -204,122 +204,26 @@ function haversineKm(a, b) {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 
-/* Pausa entre chamadas ao Nominatim: a política de uso dele é de
- * no máximo 1 requisição por segundo. */
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
-/** Uma tentativa de geocodificação no Nominatim (OSM).
- *  Falha de rede ou HTTP não quebra a rota: devolve null e registra
- *  no log do servidor, pra quem opera o app ver o motivo. */
-async function geocodeOne(query) {
-  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=br&q=${encodeURIComponent(query)}`;
-  let r;
-  try {
-    r = await fetch(url, { headers: { 'User-Agent': 'CumpadiRides/1.0' } });
-  } catch (e) {
-    console.error('geocode: falha de rede no Nominatim:', e.message, '| busca:', query);
-    return null;
-  }
-  if (!r.ok) {
-    console.error('geocode: Nominatim respondeu HTTP', r.status, '| busca:', query);
-    return null;
-  }
-  let arr;
-  try {
-    arr = await r.json();
-  } catch (e) {
-    console.error('geocode: resposta inválida do Nominatim:', e.message, '| busca:', query);
-    return null;
-  }
+/** Geocodifica um endereço no Nominatim (OSM). Retorna {lat, lng, label} ou null. */
+async function geocode(text) {
+  const q = String(text || '').trim();
+  if (!q) return null;
+  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=br&q=${encodeURIComponent(q + ', Coruripe, AL')}`;
+  const r = await fetch(url, { headers: { 'User-Agent': 'CumpadiRides/1.0' } });
+  if (!r.ok) return null;
+  const arr = await r.json();
   if (!arr || !arr.length) return null;
   return { lat: Number(arr[0].lat), lng: Number(arr[0].lon), label: arr[0].display_name };
 }
 
-/* Variações da busca, em ordem de tentativa:
- *  (a) o texto como foi digitado — sem duplicar ", Coruripe, AL"
- *      quando ele já contém Coruripe (o código antigo acrescentava
- *      o sufixo sempre, e o Nominatim devolvia [] para o endereço
- *      duplicado, ex. "Praça Dr. Castro Azevedo, Centro,
- *      Coruripe - AL, Coruripe, AL");
- *  (b) sem o nome do lugar: só o trecho da rua (Rua/Avenida/...) +
- *      número, se houver, + Coruripe — nomes de praças, mercados e
- *      igrejas quase nunca existem no OpenStreetMap, mas a rua
- *      deles existe;
- *  (c) só o nome do lugar + Coruripe, AL (última tentativa).
- *  Cada variação é uma requisição a mais ao Nominatim, por isso
- *  há a pausa de 1,1 s entre as tentativas. */
-function geocodeCandidates(text) {
-  const q = String(text || '').trim().replace(/\s+/g, ' ');
-  if (!q) return [];
-  const out = [];
-  const push = (s) => {
-    const v = String(s || '').trim().replace(/,\s*,/g, ',').replace(/,\s*$/, '');
-    if (v && !out.includes(v)) out.push(v);
-  };
-  const hasCoruripe = /coruripe/i.test(q);
-  push(hasCoruripe ? q : `${q}, Coruripe, AL`);
-  const parts = q.split(',').map((s) => s.trim()).filter(Boolean);
-  const streetIdx = parts.findIndex((p) => /^(Rua|Avenida|Alameda|Praça|Conjunto|Travessa|Rodovia|Estrada)\b/i.test(p));
-  if (streetIdx > 0) {
-    // O nome do lugar está antes da rua: "Mercado Público de
-    // Coruripe, Praça Dr. Castro Azevedo, Centro, ..." — a busca
-    // passa a ser só a partir da rua (sem duplicar o Coruripe
-    // que já está no fim do endereço).
-    const sliced = parts.slice(streetIdx).join(', ');
-    push(/coruripe/i.test(sliced) ? sliced : `${sliced}, Coruripe, AL`);
-  }
-  if (streetIdx >= 0) {
-    // Só a rua (+ número, se houver): "Rua Lindolfo Simões, 61".
-    const keep = [parts[streetIdx]];
-    if (parts[streetIdx + 1] && /^\d/.test(parts[streetIdx + 1])) keep.push(parts[streetIdx + 1]);
-    push(`${keep.join(', ')}, Coruripe, AL`);
-  }
-  return out;
-}
-
-/** Geocodifica um endereço no Nominatim (OSM). Retorna {lat, lng, label} ou null. */
-async function geocode(text) {
-  const candidates = geocodeCandidates(text);
-  for (let i = 0; i < candidates.length; i++) {
-    if (i > 0) await sleep(1100);
-    const hit = await geocodeOne(candidates[i]);
-    if (hit) return hit;
-  }
-  return null;
-}
-
-/** Ponto da lista inicial pelo id que o cliente manda
- *  ("padrao-0", "padrao-1", ...). Os pontos do ADM ("adm-N")
- *  ficam no banco sem coordenada e não passam por aqui. */
-function defaultPointById(id) {
-  const m = /^padrao-(\d+)$/.exec(String(id || '').trim());
-  if (!m) return null;
-  return DEFAULT_POINTS[Number(m[1])] || null;
-}
-
 /**
- * Resolve um ponto: {lat, lng} direto, ponto de referência pelo
- * id (coordenada salva, sem Nominatim), ou {text} geocodificado.
+ * Resolve um ponto: {lat, lng} direto, ou {text} geocodificado.
  * Retorna {lat, lng, label} ou lança Error('endereco_nao_encontrado').
  */
 async function resolvePoint(p) {
   if (!p) throw new Error('endereco_invalido');
   if (typeof p.lat === 'number' && typeof p.lng === 'number') {
     return { lat: p.lat, lng: p.lng, label: p.label || 'Minha localização' };
-  }
-  // Ponto de referência escolhido na lista: a coordenada já está
-  // salva no ponto, então não depende do Nominatim achar o nome —
-  // é isso que faz o preço aparecer para praças, mercados e
-  // igrejas, que não existem no OpenStreetMap. Se o id for
-  // desconhecido (ou o ponto não tiver coordenada), cai para o
-  // texto, como antes.
-  if (typeof p.pointId === 'string' && p.pointId.trim()) {
-    const pt = defaultPointById(p.pointId);
-    if (pt && typeof pt.lat === 'number' && typeof pt.lng === 'number') {
-      return { lat: pt.lat, lng: pt.lng, label: (typeof p.label === 'string' && p.label.trim()) || pt.name };
-    }
   }
   if (typeof p.text === 'string' && p.text.trim()) {
     const g = await geocode(p.text);
@@ -332,50 +236,9 @@ async function resolvePoint(p) {
   throw new Error('endereco_invalido');
 }
 
-/* Preço mínimo: corrida curta custa no mínimo R$ 4,50. O piso vale
- * para qualquer distância (e não só abaixo de 2 km) para o preço não
- * cair quando a corrida fica um pouco mais longa: 1,9 km daria
- * R$ 4,50 e 2 km daria R$ 4,00 sem o piso. Na tarifa de R$ 2,00/km
- * o piso cobre corridas de até 2,25 km. */
-const MIN_PRICE = 4.5;
 function priceForKm(km, farePerKm) {
-  const price = Math.max(MIN_PRICE, Math.round(km * Number(farePerKm) * 100) / 100);
+  const price = Math.round(km * Number(farePerKm) * 100) / 100;
   return { km: Math.round(km * 100) / 100, price };
-}
-
-/* Histórico de corridas: ele fica guardado e só aparece no ADM quando
- * o dono aperta "Ver histórico" — não fica na tela o tempo todo e não
- * é apagado sozinho. Quem quiser apagar, usa o botão "Apagar histórico"
- * no ADM: antes de apagar, o total de cada dia finalizado é guardado
- * em `daily_earnings`, e é de lá que saem o ganho semanal e o mensal
- * dos dias já apagados. Corridas de hoje nunca são apagadas por aqui. */
-function isoDate(dt) { return dt.toISOString().slice(0, 10); }
-/* ride_date vem do Postgres como Date (meia-noite) ou como string:
- * normaliza para 'YYYY-MM-DD' nos dois casos. */
-function dateStr(v) { return v instanceof Date ? v.toISOString().slice(0, 10) : String(v).slice(0, 10); }
-function addDays(dateStr, n) {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  return isoDate(new Date(Date.UTC(y, m - 1, d) + n * 24 * 60 * 60 * 1000));
-}
-async function archiveAndPurgeHistory(beforeDate) {
-  const { rows } = await pool.query(
-    "SELECT ride_date, SUM(price) AS total, COUNT(*) AS n FROM rides WHERE ride_date < $1 AND status = 'finished' GROUP BY ride_date ORDER BY ride_date",
-    [beforeDate]
-  );
-  for (const r of rows) {
-    const date = dateStr(r.ride_date);
-    const total = Math.round(Number(r.total) * 100) / 100;
-    const n = Number(r.n);
-    const ex = await pool.query('SELECT total, ride_count FROM daily_earnings WHERE date = $1', [date]);
-    if (ex.rows.length) {
-      await pool.query('UPDATE daily_earnings SET total = $1, ride_count = $2 WHERE date = $3',
-        [Math.round((Number(ex.rows[0].total) + total) * 100) / 100, Number(ex.rows[0].ride_count) + n, date]);
-    } else {
-      await pool.query('INSERT INTO daily_earnings (date, total, ride_count) VALUES ($1, $2, $3)', [date, total, n]);
-    }
-  }
-  const del = await pool.query('DELETE FROM rides WHERE ride_date < $1', [beforeDate]);
-  return { archivedDays: rows.length, deleted: del.rowCount || 0 };
 }
 
 /* Foto do passageiro (opcional): o navegador manda um data URL
@@ -404,76 +267,59 @@ function validatePhoto(photo) {
 /* endereço pesquisável em Pindorama ou Coruripe - AL. A lista        */
 /* inicial é esta; o dono pode acrescentar e tirar pontos no ADM      */
 /* (os pontos dele ficam no banco e se juntam a esta lista).           */
-/*                                                                     */
-/* Cada ponto tem lat/lng salvos: é isso que faz o preço aparecer     */
-/* e o lugar aparecer no mapa mesmo quando o nome não existe no       */
-/* OpenStreetMap. Fontes das coordenadas (levantamento Nominatim em    */
-/* 2026-12-07): a rua do endereço, quando o Nominatim achou a rua     */
-/* (ex.: Rua Lindolfo Simões); o próprio lugar, quando foi achado     */
-/* pelo nome (ex.: Escola Estadual Deputado João Beltrão, Pontal      */
-/* de Coruripe); ou o centro da área, quando nem o lugar nem a rua    */
-/* existem no OSM — nesses casos a linha traz o comentário            */
-/* "(aprox.)": a coordenada é o centro de Pindorama, de Coruripe     */
-/* ou do Pontal, não a porta exata do lugar. O preço fica certo na    */
-/* ordem de grandeza (viagem dentro da área), mas se o dono souber    */
-/* a coordenada exata de algum desses lugares, vale trocar a          */
-/* coordenada do ponto pela exata. A Praça da Bíblia é de Pindorama:  */
-/* o Nominatim devolveu uma Praça da Bíblia em Coruripe-cidade, a     */
-/* ~18 km de distância, e esse resultado foi descartado — ela usa o   */
-/* centro de Pindorama.                                                */
 /* ------------------------------------------------------------------ */
 
 const DEFAULT_POINTS = [
   // Pindorama
-  { name: 'Praça da Bíblia', address: 'Praça da Bíblia, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'praça', lat: -10.1504271, lng: -36.3316637 }, // centro de Pindorama (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Secretaria de Saúde', address: 'Secretaria de Saúde, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'saúde', lat: -10.1504271, lng: -36.3316637 }, // centro de Pindorama (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Igreja Nossa Senhora Assunta ao Céu — Praça da Matriz', address: 'Praça da Matriz, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'igreja', lat: -10.1504271, lng: -36.3316637 }, // centro de Pindorama (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'UBS Delfiro Moreno', address: 'Avenida Camacari, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'saúde', lat: -10.1504271, lng: -36.3316637 }, // centro de Pindorama (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Igreja Peniel', address: 'Igreja Peniel, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'igreja', lat: -10.1504271, lng: -36.3316637 }, // centro de Pindorama (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Cooperativa Pindorama', address: 'Avenida Vereador Jorge Venâncio Rocha dos Santos, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'outro', lat: -10.1504271, lng: -36.3316637 }, // centro de Pindorama (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Avenida Flamengo', address: 'Avenida Flamengo, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'outro', lat: -10.144821, lng: -36.3293074 },
-  { name: 'Farmácia Central da Pindorama', address: 'Farmácia Central da Pindorama, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'farmácia', lat: -10.1504271, lng: -36.3316637 }, // centro de Pindorama (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'M W Farma', address: 'Rua Centro Comercial Domerindo Luiz de Franca, 64, Colônia de Pindorama, Coruripe - AL', area: 'Pindorama', type: 'farmácia', lat: -10.1504271, lng: -36.3316637 }, // centro de Pindorama (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'FarmaLins Pindorama', address: 'Avenida Vereador Venâncio Rocha dos Santos, 362, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'farmácia', lat: -10.1504271, lng: -36.3316637 }, // centro de Pindorama (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Mercado Pindorama', address: 'Avenida Vereador Jorge Venâncio Rocha dos Santos, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'mercado', lat: -10.1504271, lng: -36.3316637 }, // centro de Pindorama (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Mercadinho Pindorama', address: 'Rua Getúlio Vargas, 82, Colônia Pindorama, Coruripe - AL', area: 'Pindorama', type: 'mercado', lat: -10.1540004, lng: -36.3323448 },
-  { name: 'Mercado Pais e Filhos', address: 'Rua do México, 42, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'mercado', lat: -10.1504271, lng: -36.3316637 }, // centro de Pindorama (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'JES Supermercado', address: 'Rua Tamandaré, 74, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'mercado', lat: -10.1537931, lng: -36.3375912 },
-  { name: 'Mercadinho Samara', address: 'Rua Getúlio Vargas, 22, Colônia Pindorama, Coruripe - AL', area: 'Pindorama', type: 'mercado', lat: -10.1540004, lng: -36.3323448 },
-  { name: 'EMEB Profª Maria Rocha Santos Silva', address: 'EMEB Profª Maria Rocha Santos Silva, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'escola', lat: -10.1504271, lng: -36.3316637 }, // centro de Pindorama (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Creche Municipal Edelmo Raimundo de Azevedo Silva', address: 'Creche Municipal Edelmo Raimundo de Azevedo Silva, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'escola', lat: -10.1504271, lng: -36.3316637 }, // centro de Pindorama (aprox.: lugar/rua sem coordenada no OSM)
+  { name: 'Praça da Bíblia', address: 'Praça da Bíblia, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'praça' },
+  { name: 'Secretaria de Saúde', address: 'Secretaria de Saúde, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'saúde' },
+  { name: 'Igreja Nossa Senhora Assunta ao Céu — Praça da Matriz', address: 'Praça da Matriz, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'igreja' },
+  { name: 'UBS Delfiro Moreno', address: 'Avenida Camacari, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'saúde' },
+  { name: 'Igreja Peniel', address: 'Igreja Peniel, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'igreja' },
+  { name: 'Cooperativa Pindorama', address: 'Avenida Vereador Jorge Venâncio Rocha dos Santos, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'outro' },
+  { name: 'Avenida Flamengo', address: 'Avenida Flamengo, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'outro' },
+  { name: 'Farmácia Central da Pindorama', address: 'Farmácia Central da Pindorama, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'farmácia' },
+  { name: 'M W Farma', address: 'Rua Centro Comercial Domerindo Luiz de Franca, 64, Colônia de Pindorama, Coruripe - AL', area: 'Pindorama', type: 'farmácia' },
+  { name: 'FarmaLins Pindorama', address: 'Avenida Vereador Venâncio Rocha dos Santos, 362, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'farmácia' },
+  { name: 'Mercado Pindorama', address: 'Avenida Vereador Jorge Venâncio Rocha dos Santos, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'mercado' },
+  { name: 'Mercadinho Pindorama', address: 'Rua Getúlio Vargas, 82, Colônia Pindorama, Coruripe - AL', area: 'Pindorama', type: 'mercado' },
+  { name: 'Mercado Pais e Filhos', address: 'Rua do México, 42, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'mercado' },
+  { name: 'JES Supermercado', address: 'Rua Tamandaré, 74, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'mercado' },
+  { name: 'Mercadinho Samara', address: 'Rua Getúlio Vargas, 22, Colônia Pindorama, Coruripe - AL', area: 'Pindorama', type: 'mercado' },
+  { name: 'EMEB Profª Maria Rocha Santos Silva', address: 'EMEB Profª Maria Rocha Santos Silva, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'escola' },
+  { name: 'Creche Municipal Edelmo Raimundo de Azevedo Silva', address: 'Creche Municipal Edelmo Raimundo de Azevedo Silva, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'escola' },
   // Coruripe (centro)
-  { name: 'Praça Dr. Castro Azevedo', address: 'Praça Dr. Castro Azevedo, Centro, Coruripe - AL', area: 'Coruripe', type: 'praça', lat: -10.1266837, lng: -36.1753761 }, // centro de Coruripe (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Igreja Matriz Nossa Senhora da Imaculada Conceição', address: 'Igreja Matriz Nossa Senhora da Imaculada Conceição, Praça Dr. Castro Azevedo, Centro, Coruripe - AL', area: 'Coruripe', type: 'igreja', lat: -10.1266837, lng: -36.1753761 }, // centro de Coruripe (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Mercado Público de Coruripe', address: 'Mercado Público de Coruripe, Praça Dr. Castro Azevedo, Centro, Coruripe - AL', area: 'Coruripe', type: 'mercado', lat: -10.1266837, lng: -36.1753761 }, // centro de Coruripe (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Pontal de Coruripe', address: 'Pontal de Coruripe, Coruripe - AL', area: 'Coruripe', type: 'praia', lat: -10.153392, lng: -36.134767 },
-  { name: 'Praia da Lagoa do Pau', address: 'Praia da Lagoa do Pau, Coruripe - AL', area: 'Coruripe', type: 'praia', lat: -10.1303414, lng: -36.1148469 },
-  { name: 'Farmácia Permanente', address: 'Rua Lindolfo Simões, 61, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia', lat: -10.127327, lng: -36.1743937 },
-  { name: 'Farmácia Pague Menos', address: 'Rua Lindolfo Simões, 74, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia', lat: -10.127327, lng: -36.1743937 },
-  { name: 'DroFarma', address: 'Rua Lindolfo Simões, 95, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia', lat: -10.127327, lng: -36.1743937 },
-  { name: 'Farmácia Maurício', address: 'Rua Lindolfo Simões, 95, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia', lat: -10.127327, lng: -36.1743937 },
-  { name: 'Farmácia do Baratinho', address: 'Rua Antônio Luiz dos Santos, 18, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia', lat: -10.1242935, lng: -36.1803615 },
-  { name: 'Drogaria Perpétuo Socorro', address: 'Alameda João Herculano de Souza, 96, Tércio Wanderley, Coruripe - AL', area: 'Coruripe', type: 'farmácia', lat: -10.1173894, lng: -36.1735841 },
-  { name: 'Drogaria Top Farma', address: 'Avenida Luís Lima Beltrão, Coruripe - AL', area: 'Coruripe', type: 'farmácia', lat: -10.1198281, lng: -36.177123 },
-  { name: 'Rimed Farma', address: 'Avenida Luís Lima Beltrão, 68, Coruripe - AL', area: 'Coruripe', type: 'farmácia', lat: -10.1198281, lng: -36.177123 },
-  { name: 'Farmácia Central (SUS)', address: 'Rua das Vassouras, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia', lat: -10.1324035, lng: -36.1624329 },
-  { name: 'Ponto Certo Supermercado', address: 'Rua do Campo, 132, Botafogo, Coruripe - AL', area: 'Coruripe', type: 'mercado', lat: -10.1697453, lng: -36.3123273 },
-  { name: 'Mercado Novo Horizonte', address: 'Rua Alameda Celso Amabilio, 338, Barro Preto 2, Coruripe - AL', area: 'Coruripe', type: 'mercado', lat: -10.1266837, lng: -36.1753761 }, // centro de Coruripe (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Supermercado Alfa', address: 'Rua Antônio Luiz dos Santos, 345, Coruripe - AL', area: 'Coruripe', type: 'mercado', lat: -10.1242935, lng: -36.1803615 },
-  { name: 'RJS Supermercado', address: 'Rua Manoel Adeildo da Silva Peroba, 11, Pontal de Coruripe, Coruripe - AL', area: 'Coruripe', type: 'mercado', lat: -10.153392, lng: -36.134767 }, // Pontal (aprox.: rua sem coordenada no OSM)
-  { name: 'Andrade Padaria & Pizzaria', address: 'Avenida Floriano Peixoto, 330, Centro, Coruripe - AL', area: 'Coruripe', type: 'padaria', lat: -10.1294681, lng: -36.1761965 },
-  { name: 'Padaria Pop', address: 'Rua Dr. Manoel de Lima Castro, 347, Coruripe - AL', area: 'Coruripe', type: 'padaria', lat: -10.1266837, lng: -36.1753761 }, // centro de Coruripe (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Panificação Sabor Real', address: 'Rua do Futuro, 330, Centro, Coruripe - AL', area: 'Coruripe', type: 'padaria', lat: -10.1301093, lng: -36.1769974 },
-  { name: 'Padaria e Lanchonete Bom Gosto', address: 'Rua Cecília Araújo Lessa, 4, Quadra I, Coruripe - AL', area: 'Coruripe', type: 'padaria', lat: -10.1266837, lng: -36.1753761 }, // centro de Coruripe (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Padaria da Quitéria', address: 'Conjunto Habitacional Joaquim Beltrão Siqueira, 56, Coruripe - AL', area: 'Coruripe', type: 'padaria', lat: -10.1266837, lng: -36.1753761 }, // centro de Coruripe (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Escola Estadual Djalma Barros Siqueira', address: 'Rua Pernambuco Novo, Coruripe - AL', area: 'Coruripe', type: 'escola', lat: -10.1266837, lng: -36.1753761 }, // centro de Coruripe (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Escola Estadual Deputado João Beltrão', address: 'Escola Estadual Deputado João Beltrão, Coruripe - AL', area: 'Coruripe', type: 'escola', lat: -10.1164747, lng: -36.1822774 },
-  { name: 'Escola Municipal Liége Gama Rocha', address: 'Rua Lindolfo Simões, 431, Centro, Coruripe - AL', area: 'Coruripe', type: 'escola', lat: -10.127327, lng: -36.1743937 },
-  { name: 'Escola Municipal Engenheiro Guttemberg Breda Neto', address: 'Rua das Vassouras, Coruripe - AL', area: 'Coruripe', type: 'escola', lat: -10.1324035, lng: -36.1624329 },
-  { name: 'Centro Educacional de Coruripe', address: 'Rua Pernambuco Novo, Coruripe - AL', area: 'Coruripe', type: 'escola', lat: -10.1266837, lng: -36.1753761 }, // centro de Coruripe (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Escola Tia Ana', address: 'Rua Dr. Isaías Aranda, 312, Coruripe - AL', area: 'Coruripe', type: 'escola', lat: -10.1266837, lng: -36.1753761 }, // centro de Coruripe (aprox.: lugar/rua sem coordenada no OSM)
-  { name: 'Escola Técnica Irena Sendler', address: 'Avenida Anfrísio de Castro Lessa Santos, Coruripe - AL', area: 'Coruripe', type: 'escola', lat: -10.1165321, lng: -36.1833087 },
-  { name: 'EMEB Buarque José da Silva', address: 'Rua da Liberdade, 56, Coruripe - AL', area: 'Coruripe', type: 'escola', lat: -10.123333, lng: -36.169793 },
+  { name: 'Praça Dr. Castro Azevedo', address: 'Praça Dr. Castro Azevedo, Centro, Coruripe - AL', area: 'Coruripe', type: 'praça' },
+  { name: 'Igreja Matriz Nossa Senhora da Imaculada Conceição', address: 'Igreja Matriz Nossa Senhora da Imaculada Conceição, Praça Dr. Castro Azevedo, Centro, Coruripe - AL', area: 'Coruripe', type: 'igreja' },
+  { name: 'Mercado Público de Coruripe', address: 'Mercado Público de Coruripe, Praça Dr. Castro Azevedo, Centro, Coruripe - AL', area: 'Coruripe', type: 'mercado' },
+  { name: 'Pontal de Coruripe', address: 'Pontal de Coruripe, Coruripe - AL', area: 'Coruripe', type: 'praia' },
+  { name: 'Praia da Lagoa do Pau', address: 'Praia da Lagoa do Pau, Coruripe - AL', area: 'Coruripe', type: 'praia' },
+  { name: 'Farmácia Permanente', address: 'Rua Lindolfo Simões, 61, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Farmácia Pague Menos', address: 'Rua Lindolfo Simões, 74, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'DroFarma', address: 'Rua Lindolfo Simões, 95, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Farmácia Maurício', address: 'Rua Lindolfo Simões, 95, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Farmácia do Baratinho', address: 'Rua Antônio Luiz dos Santos, 18, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Drogaria Perpétuo Socorro', address: 'Alameda João Herculano de Souza, 96, Tércio Wanderley, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Drogaria Top Farma', address: 'Avenida Luís Lima Beltrão, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Rimed Farma', address: 'Avenida Luís Lima Beltrão, 68, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Farmácia Central (SUS)', address: 'Rua das Vassouras, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Ponto Certo Supermercado', address: 'Rua do Campo, 132, Botafogo, Coruripe - AL', area: 'Coruripe', type: 'mercado' },
+  { name: 'Mercado Novo Horizonte', address: 'Rua Alameda Celso Amabilio, 338, Barro Preto 2, Coruripe - AL', area: 'Coruripe', type: 'mercado' },
+  { name: 'Supermercado Alfa', address: 'Rua Antônio Luiz dos Santos, 345, Coruripe - AL', area: 'Coruripe', type: 'mercado' },
+  { name: 'RJS Supermercado', address: 'Rua Manoel Adeildo da Silva Peroba, 11, Pontal de Coruripe, Coruripe - AL', area: 'Coruripe', type: 'mercado' },
+  { name: 'Andrade Padaria & Pizzaria', address: 'Avenida Floriano Peixoto, 330, Centro, Coruripe - AL', area: 'Coruripe', type: 'padaria' },
+  { name: 'Padaria Pop', address: 'Rua Dr. Manoel de Lima Castro, 347, Coruripe - AL', area: 'Coruripe', type: 'padaria' },
+  { name: 'Panificação Sabor Real', address: 'Rua do Futuro, 330, Centro, Coruripe - AL', area: 'Coruripe', type: 'padaria' },
+  { name: 'Padaria e Lanchonete Bom Gosto', address: 'Rua Cecília Araújo Lessa, 4, Quadra I, Coruripe - AL', area: 'Coruripe', type: 'padaria' },
+  { name: 'Padaria da Quitéria', address: 'Conjunto Habitacional Joaquim Beltrão Siqueira, 56, Coruripe - AL', area: 'Coruripe', type: 'padaria' },
+  { name: 'Escola Estadual Djalma Barros Siqueira', address: 'Rua Pernambuco Novo, Coruripe - AL', area: 'Coruripe', type: 'escola' },
+  { name: 'Escola Estadual Deputado João Beltrão', address: 'Escola Estadual Deputado João Beltrão, Coruripe - AL', area: 'Coruripe', type: 'escola' },
+  { name: 'Escola Municipal Liége Gama Rocha', address: 'Rua Lindolfo Simões, 431, Centro, Coruripe - AL', area: 'Coruripe', type: 'escola' },
+  { name: 'Escola Municipal Engenheiro Guttemberg Breda Neto', address: 'Rua das Vassouras, Coruripe - AL', area: 'Coruripe', type: 'escola' },
+  { name: 'Centro Educacional de Coruripe', address: 'Rua Pernambuco Novo, Coruripe - AL', area: 'Coruripe', type: 'escola' },
+  { name: 'Escola Tia Ana', address: 'Rua Dr. Isaías Aranda, 312, Coruripe - AL', area: 'Coruripe', type: 'escola' },
+  { name: 'Escola Técnica Irena Sendler', address: 'Avenida Anfrísio de Castro Lessa Santos, Coruripe - AL', area: 'Coruripe', type: 'escola' },
+  { name: 'EMEB Buarque José da Silva', address: 'Rua da Liberdade, 56, Coruripe - AL', area: 'Coruripe', type: 'escola' },
 ];
 
 /** Lista completa de pontos: os da lista inicial + os que o dono
@@ -594,11 +440,6 @@ async function initDbReal() {
       type TEXT NOT NULL DEFAULT 'outro',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
-    CREATE TABLE IF NOT EXISTS daily_earnings (
-      date DATE PRIMARY KEY,
-      total NUMERIC(10,2) NOT NULL DEFAULT 0,
-      ride_count INTEGER NOT NULL DEFAULT 0
-    );
   `);
   } catch (err) {
     // 42710 duplicate_object, 42P07 duplicate_table, 23505 unique_violation
@@ -706,14 +547,26 @@ async function getPasswordHash() {
   return rows.length ? rows[0].value : sha256(ADMIN_PASSWORD);
 }
 
+/* Rótulo curto pro motorista e pro ADM: só o nome do ponto de
+ * referência, ou o primeiro trecho do endereço digitado (rua, sem
+ * bairro/cidade/CEP/país). O rótulo completo e as coordenadas ficam
+ * guardados no banco — o mapa e o preço não mudam. Se o endereço
+ * começar só com o número ("431, Rua..."), leva o número junto. */
+function rotuloCurto(label) {
+  const partes = String(label || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!partes.length) return String(label || '');
+  if (/^\d+$/.test(partes[0]) && partes[1]) return `${partes[0]}, ${partes[1]}`;
+  return partes[0];
+}
+
 function rideOut(r) {
   return {
     id: r.id,
     date: r.ride_date instanceof Date ? r.ride_date.toISOString().slice(0, 10) : String(r.ride_date).slice(0, 10),
     passenger: { name: r.passenger_name, phone: r.passenger_phone },
     photo: r.passenger_photo || null,
-    origin: { label: r.origin_label, lat: r.origin_lat, lng: r.origin_lng },
-    destination: { label: r.dest_label, lat: r.dest_lat, lng: r.dest_lng },
+    origin: { label: rotuloCurto(r.origin_label), lat: r.origin_lat, lng: r.origin_lng },
+    destination: { label: rotuloCurto(r.dest_label), lat: r.dest_lat, lng: r.dest_lng },
     distanceKm: Number(r.distance_km),
     price: Number(r.price),
     farePerKm: Number(r.fare_per_km),
@@ -748,47 +601,6 @@ function ridePublic(r) {
     waitUntil: o.waitUntil,
     cancelReason: o.cancelReason,
   };
-}
-
-/** Monta o objeto de pagamento de uma corrida finalizada, a partir da
- *  corrida e das settings. Usado SÓ pelo motorista (GET /api/driver/rides,
- *  requireOwner), pra não duplicar a lógica do Pix: o QR e o copia-e-cola
- *  vêm da chave Pix cadastrada no ADM (settings.pix_key) e do valor da
- *  corrida — nada é hardcodado aqui. O passageiro recebe só o
- *  copia-e-cola (ver paymentPublicForFinishedRide abaixo): a imagem
- *  do QR fica só no painel do motorista, pra ele mostrar ao cliente
- *  no fim da corrida.
- *  Dinheiro não gera QR: só método, valor e status. */
-async function paymentForFinishedRide(r, s) {
-  const payment = {
-    method: r.payment_method,
-    amount: Number(r.price),
-    status: r.payment_status,
-  };
-  if (r.payment_method === 'pix' && s.pixKey) {
-    const payload = pixPayload(s.pixKey, r.price, s.driverName);
-    payment.pixKey = s.pixKey;
-    payment.pixPayload = payload;
-    payment.qr = await QRCode.toDataURL(payload);
-  }
-  return payment;
-}
-
-/** Versão do pagamento que o passageiro pode ver: método, valor,
- *  status e o copia-e-cola Pix. Sem a imagem do QR e sem a chave Pix
- *  em texto (a chave já está dentro do copia-e-cola) — a imagem do
- *  QR fica só no painel do motorista, pra ele mostrar ao cliente no
- *  fim da corrida. */
-function paymentPublicForFinishedRide(r, s) {
-  const payment = {
-    method: r.payment_method,
-    amount: Number(r.price),
-    status: r.payment_status,
-  };
-  if (r.payment_method === 'pix' && s.pixKey) {
-    payment.pixPayload = pixPayload(s.pixKey, r.price, s.driverName);
-  }
-  return payment;
 }
 
 /* Pré-cadastro do passageiro: lembra nome, foto de perfil e
@@ -1076,8 +888,8 @@ app.post('/api/rides', asyncHandler(async (req, res) => {
 }));
 
 /** Acompanhamento da corrida (passageiro). No fim da corrida, devolve
- *  método, valor, status e o copia-e-cola Pix — sem a imagem do QR e
- *  sem a chave em texto. A imagem do QR fica SÓ no painel do motorista. */
+ *  também os dados do pagamento: Pix com QR Code e copia-e-cola, ou
+ *  o valor em dinheiro. */
 app.get('/api/rides/:id', asyncHandler(async (req, res) => {
   const { rows } = await pool.query('SELECT * FROM rides WHERE id = $1', [req.params.id]);
   if (!rows.length) return res.status(404).json({ error: 'Corrida não encontrada.' });
@@ -1085,7 +897,17 @@ app.get('/api/rides/:id', asyncHandler(async (req, res) => {
   const pub = ridePublic(rows[0]);
   pub.driver = { name: s.driverName, vehicle: s.vehicle };
   if (rows[0].status === 'finished') {
-    pub.payment = paymentPublicForFinishedRide(rows[0], s);
+    pub.payment = {
+      method: rows[0].payment_method,
+      amount: Number(rows[0].price),
+      status: rows[0].payment_status,
+    };
+    if (rows[0].payment_method === 'pix' && s.pixKey) {
+      const payload = pixPayload(s.pixKey, rows[0].price, s.driverName);
+      pub.payment.pixKey = s.pixKey;
+      pub.payment.pixPayload = payload;
+      pub.payment.qr = await QRCode.toDataURL(payload);
+    }
   }
   res.json(pub);
 }));
@@ -1206,13 +1028,7 @@ app.post('/api/driver/status', requireOwner, asyncHandler(async (req, res) => {
 }));
 
 /** Corridas aguardando + corrida ativa dele. Corridas aguardando só
- *  aparecem quando ele está Livre — em outra corrida ou Off não recebem oferta.
- *  Além das ativas, entram as corridas finalizadas DE HOJE com pagamento
- *  pendente (só essas — as já pagas somem da lista a receber), cada uma
- *  com o objeto `payment` (valor + QR Pix e copia-e-cola quando for Pix
- *  e houver chave cadastrada), pra ele mostrar o QR ao cliente no fim
- *  da corrida. A lista de finalizadas não depende do status Livre/Off:
- *  ele precisa cobrar mesmo depois de terminar a última corrida. */
+ *  aparecem quando ele está Livre — em outra corrida ou Off não recebem oferta. */
 app.get('/api/driver/rides', requireOwner, asyncHandler(async (req, res) => {
   const s = await getSettings();
   const { rows } = await pool.query(
@@ -1224,21 +1040,11 @@ app.get('/api/driver/rides', requireOwner, asyncHandler(async (req, res) => {
   // Na oferta (aguardando), ele já vê NOME e FOTO do passageiro, pra
   // saber quem é antes de aceitar. O TELEFONE continua escondido até
   // aceitar — só aparece na corrida aceita, com o botão de ligar.
-  const out = list.map((r) => {
+  res.json(list.map((r) => {
     const o = rideOut(r);
     if (o.status === 'requested') o.passenger.phone = null;
     return o;
-  });
-  const { rows: finished } = await pool.query(
-    "SELECT * FROM rides WHERE status = 'finished' AND payment_status = 'pending' AND ride_date = $1 ORDER BY created_at",
-    [nowInTZ().date]
-  );
-  for (const r of finished) {
-    const o = rideOut(r);
-    o.payment = await paymentForFinishedRide(r, s);
-    out.push(o);
-  }
-  res.json(out);
+  }));
 }));
 
 /** Aceitar a corrida. */
@@ -1443,61 +1249,23 @@ app.delete('/api/admin/points/:id', requireOwner, asyncHandler(async (req, res) 
 
 app.get('/api/admin/reports', requireOwner, asyncHandler(async (req, res) => {
   const date = req.query.date || nowInTZ().date;
-  // Ganhos: só corridas finalizadas. Diário = hoje, semanal = últimos
-  // 7 dias (hoje incluído), mensal = mês atual. O histórico fica
-  // guardado, então o semanal e o mensal somam as corridas dos dias
-  // anteriores; os dias já apagados pelo botão entram pelo
-  // daily_earnings, então o ganho não some junto com o histórico.
-  const weekStart = addDays(date, -6);
-  const monthStart = `${date.slice(0, 8)}01`;
   const { rows } = await pool.query(
-    "SELECT * FROM rides WHERE ride_date >= $1 AND ride_date <= $2 AND status = 'finished' ORDER BY created_at",
-    [monthStart, date]
+    "SELECT * FROM rides WHERE ride_date = $1 AND status = 'finished' ORDER BY created_at",
+    [date]
   );
-  const { rows: archived } = await pool.query(
-    'SELECT date, total FROM daily_earnings WHERE date >= $1 AND date < $2 ORDER BY date',
-    [monthStart, date]
-  );
-  const sum = (list) => Math.round(list.reduce((s, r) => s + Number(r.price ?? r.total), 0) * 100) / 100;
-  const dayRows = rows.filter((r) => dateStr(r.ride_date) === date);
-  const weekRows = rows.filter((r) => dateStr(r.ride_date) >= weekStart);
-  const total = sum(dayRows);
-  const weekly = sum(weekRows) + sum(archived.filter((r) => dateStr(r.date) >= weekStart));
-  const monthly = sum(rows) + sum(archived);
-  const toReceive = dayRows.filter((r) => r.payment_status === 'pending')
+  const total = rows.reduce((s, r) => s + Number(r.price), 0);
+  const toReceive = rows.filter((r) => r.payment_status === 'pending')
     .reduce((s, r) => s + Number(r.price), 0);
   const byPayment = {};
-  for (const r of dayRows) byPayment[r.payment_method] = (byPayment[r.payment_method] || 0) + Number(r.price);
+  for (const r of rows) byPayment[r.payment_method] = (byPayment[r.payment_method] || 0) + Number(r.price);
   res.json({
     date,
-    total,
-    daily: total,
-    weekly,
-    monthly,
+    total: Math.round(total * 100) / 100,
     amountToReceive: Math.round(toReceive * 100) / 100,
-    rideCount: dayRows.length,
+    rideCount: rows.length,
     byPayment,
-    rides: dayRows.map(rideOut),
+    rides: rows.map(rideOut),
   });
-}));
-
-/* Histórico de corridas (só aparece no ADM quando o dono aperta
- * "Ver histórico"): corridas dos dias anteriores, mais recentes
- * primeiro, até 100. As de hoje ficam em "Corridas de hoje". */
-app.get('/api/admin/history', requireOwner, asyncHandler(async (req, res) => {
-  const { rows } = await pool.query(
-    'SELECT * FROM rides WHERE ride_date < $1 ORDER BY ride_date DESC, created_at DESC LIMIT 100',
-    [nowInTZ().date]
-  );
-  res.json(rows.map(rideOut));
-}));
-
-/* Botão "Apagar histórico" do ADM: apaga as corridas dos dias
- * anteriores (guardando o ganho de cada dia) e devolve o que foi feito.
- * As corridas de hoje ficam. */
-app.delete('/api/admin/history', requireOwner, asyncHandler(async (req, res) => {
-  const out = await archiveAndPurgeHistory(nowInTZ().date);
-  res.json({ ok: true, ...out });
 }));
 
 /* ------------------------------------------------------------------ */
@@ -1534,5 +1302,4 @@ module.exports.pool = pool;
 module.exports.initDb = initDb;
 module.exports.haversineKm = haversineKm;
 module.exports.priceForKm = priceForKm;
-module.exports.archiveAndPurgeHistory = archiveAndPurgeHistory;
 module.exports.DEFAULT_POINTS = DEFAULT_POINTS;
