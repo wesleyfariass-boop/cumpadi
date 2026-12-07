@@ -78,6 +78,22 @@ async function main() {
   ok(login.status === 200 && login.body.token, 'login com cumpadi123 funciona');
   const auth = { Authorization: 'Bearer ' + login.body.token };
 
+  console.log('== status do motorista: Livre, Em outra corrida, Off ==');
+  const st0 = await j('/api/driver/status', { headers: auth });
+  ok(st0.body.status === 'off', 'status inicial é Off');
+  const stSemAuth = await j('/api/driver/status');
+  ok(stSemAuth.status === 401, 'ver status exige login (401)');
+  const stInvalido = await post('/api/driver/status', { status: 'banana' }, auth);
+  ok(stInvalido.status === 400, 'status inválido dá 400');
+  const stAuto = await post('/api/driver/status', { status: 'em_corrida' }, auth);
+  ok(stAuto.status === 400, '"Em outra corrida" não pode ser apertado à mão (400)');
+  const listaOff = await j('/api/driver/rides', { headers: auth });
+  ok(listaOff.body.length === 0, 'Off: corrida aguardando não aparece pra ele');
+  const stLivre = await post('/api/driver/status', { status: 'livre' }, auth);
+  ok(stLivre.body.status === 'livre', 'mudar pra Livre funciona');
+  const listaLivre = await j('/api/driver/rides', { headers: auth });
+  ok(listaLivre.body.length === 1 && listaLivre.body[0].id === rideId, 'Livre: corrida aguardando aparece');
+
   console.log('== tela do motorista: só ele vê a corrida ==');
   const semAuth = await j('/api/driver/rides');
   ok(semAuth.status === 401, 'tela do motorista exige login (401)');
@@ -88,6 +104,8 @@ async function main() {
   console.log('== fluxo aceitar → chegou → iniciou → finalizou ==');
   const aceitou = await post(`/api/driver/rides/${rideId}/accept`, {}, auth);
   ok(aceitou.body.status === 'accepted', 'aceitou a corrida');
+  const stEmCorrida = await j('/api/driver/status', { headers: auth });
+  ok(stEmCorrida.body.status === 'em_corrida', 'aceitar mostra "Em outra corrida" sozinho');
   const aceitou2 = await post(`/api/driver/rides/${rideId}/accept`, {}, auth);
   ok(aceitou2.status === 409, 'aceitar de novo dá 409');
   const chegou = await post(`/api/driver/rides/${rideId}/arrived`, {}, auth);
@@ -96,6 +114,8 @@ async function main() {
   ok(iniciou.body.status === 'on_trip', 'iniciou a corrida');
   const fim = await post(`/api/driver/rides/${rideId}/finish`, {}, auth);
   ok(fim.body.status === 'finished', 'finalizou a corrida');
+  const stLivre2 = await j('/api/driver/status', { headers: auth });
+  ok(stLivre2.body.status === 'livre', 'finalizar volta pra Livre sozinho');
   ok(fim.body.paymentStatus === 'pending', 'ao finalizar, pagamento continua pendente (não é dado como pago)');
 
   console.log('== pagamento só no fim (Pix com QR) ==');
@@ -124,6 +144,8 @@ async function main() {
   console.log('== recusa volta a aguardar; passageiro pode cancelar ==');
   const recusou = await post(`/api/driver/rides/${ride2Id}/refuse`, {}, auth);
   ok(recusou.body.status === 'requested', 'recusa volta a aguardar');
+  const stAposRecusa = await j('/api/driver/status', { headers: auth });
+  ok(stAposRecusa.body.status === 'livre', 'recusar mantém o status como estava (Livre)');
   const lista2 = await j('/api/driver/rides', { headers: auth });
   ok(lista2.body.some((r) => r.id === ride2Id && r.status === 'requested'), 'corrida recusada continua na lista aguardando');
   const cancelou = await post(`/api/rides/${ride2Id}/cancel`, {});
@@ -137,8 +159,20 @@ async function main() {
   });
   const ride3Id = ride3.body.id;
   await post(`/api/driver/rides/${ride3Id}/accept`, {}, auth);
+  const stEmCorrida3 = await j('/api/driver/status', { headers: auth });
+  ok(stEmCorrida3.body.status === 'em_corrida', 'aceitar a corrida 3 mostra "Em outra corrida"');
+  const rideTmp = await post('/api/rides', {
+    name: 'Temp', phone: '82999555444', origin: origem, destination: destino, payment: 'dinheiro',
+  });
+  const listaEmCorrida = await j('/api/driver/rides', { headers: auth });
+  ok(!listaEmCorrida.body.some((r) => r.id === rideTmp.body.id), 'Em outra corrida: corrida nova não aparece pra ele');
+  ok(listaEmCorrida.body.some((r) => r.id === ride3Id && r.status === 'accepted'), 'Em outra corrida: a corrida dele continua na lista');
   await post(`/api/driver/rides/${ride3Id}/arrived`, {}, auth);
   await post(`/api/driver/rides/${ride3Id}/finish`, {}, auth);
+  const listaLivre3 = await j('/api/driver/rides', { headers: auth });
+  ok(listaLivre3.body.some((r) => r.id === rideTmp.body.id && r.status === 'requested'), 'voltou pra Livre: corrida aguardando aparece');
+  const cancTmp = await post(`/api/rides/${rideTmp.body.id}/cancel`, {});
+  ok(cancTmp.body.ok === true, 'corrida temporária cancelada');
   const track4 = await j(`/api/rides/${ride3Id}`);
   ok(track4.body.payment.method === 'dinheiro' && track4.body.payment.status === 'pending', 'dinheiro: valor final aparece, pendente');
   ok(!track4.body.payment.qr, 'dinheiro não gera QR de Pix');
@@ -155,7 +189,7 @@ async function main() {
 
   console.log('== ADM: corridas e relatório ==');
   const admRides = await j('/api/admin/rides', { headers: auth });
-  ok(admRides.body.length === 4, 'ADM vê as 4 corridas do dia');
+  ok(admRides.body.length === 5, 'ADM vê as 5 corridas do dia');
   const rel = await j('/api/admin/reports', { headers: auth });
   ok(rel.body.rideCount === 2, 'relatório conta só as 2 finalizadas');
   ok(rel.body.amountToReceive > 0, 'relatório mostra valor a receber (corrida 3 sem confirmação)');
