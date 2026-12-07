@@ -8,6 +8,9 @@ let estimativa = null;      // {origin, destination, km, price}
 let fotoDataUrl = null;     // foto de PERFIL do passageiro (opcional), já redimensionada
 let perfilAtual = null;     // pré-cadastro salvo: {nome, fone, foto, endereco}
 let perfilConta = null;     // perfil da CONTA logada (vem do servidor)
+let pontos = [];            // pontos de referência da cidade (do servidor)
+let pontoOrigemSel = null;  // ponto escolhido pra origem (ou null)
+let pontoDestinoSel = null; // ponto escolhido pra destino (ou null)
 let contaToken = localStorage.getItem('cumpadi-conta-token') || null;
 let corridaId = localStorage.getItem('cumpadi-corrida') || null;
 let corridaFone = localStorage.getItem('cumpadi-corrida-fone') || null;
@@ -43,8 +46,77 @@ function msg(html, ok) {
 
 function pontoOrigem() {
   if (minhaLocal) return { lat: minhaLocal.lat, lng: minhaLocal.lng, label: 'Minha localização' };
+  if (pontoOrigemSel) return { text: pontoOrigemSel.address, label: pontoOrigemSel.name };
   return { text: $('#origem').value.trim() };
 }
+
+function pontoDestino() {
+  if (pontoDestinoSel) return { text: pontoDestinoSel.address, label: pontoDestinoSel.name };
+  return { text: $('#destino').value.trim() };
+}
+
+/* ------------------------------------------------------------------ */
+/* Pontos de referência da cidade: praças, farmácias, mercados,       */
+/* padarias, escolas... pra quem não sabe a rua exata. Escolher um    */
+/* ponto preenche o endereço com o endereço dele — o preço é          */
+/* calculado do mesmo jeito que um endereço digitado (R$ 2/km).      */
+/* É opcional: digitar a rua continua funcionando como antes.         */
+/* ------------------------------------------------------------------ */
+
+function preencherSelectPonto(sel) {
+  const el = $(sel);
+  const atual = el.value;
+  el.innerHTML = '<option value="">📍 Ponto de referência (opcional)</option>';
+  for (const area of ['Pindorama', 'Coruripe']) {
+    const daArea = pontos.filter((p) => p.area === area);
+    if (!daArea.length) continue;
+    const grupo = document.createElement('optgroup');
+    grupo.label = area;
+    for (const p of daArea) {
+      const op = document.createElement('option');
+      op.value = p.id;
+      op.textContent = `${p.name} — ${p.type}`;
+      grupo.appendChild(op);
+    }
+    el.appendChild(grupo);
+  }
+  el.value = atual;
+}
+
+async function carregarPontos() {
+  try {
+    const lista = await api('/api/public/points');
+    if (Array.isArray(lista)) pontos = lista;
+    preencherSelectPonto('#pontoOrigem');
+    preencherSelectPonto('#pontoDestino');
+  } catch { /* sem pontos, os campos de endereço continuam valendo */ }
+}
+
+function escolherPonto(sel, input, qual) {
+  const el = $(sel);
+  const p = pontos.find((x) => x.id === el.value) || null;
+  if (qual === 'origem') {
+    pontoOrigemSel = p;
+    // Ponto escolhido vale mais que o GPS: limpa a localização.
+    minhaLocal = null;
+    $('#origem').disabled = false;
+  } else {
+    pontoDestinoSel = p;
+  }
+  if (p) $(input).value = p.address;
+}
+
+$('#pontoOrigem').addEventListener('change', () => escolherPonto('#pontoOrigem', '#origem', 'origem'));
+$('#pontoDestino').addEventListener('change', () => escolherPonto('#pontoDestino', '#destino', 'destino'));
+
+/* Digitou a rua à mão depois de escolher um ponto: o ponto sai,
+ * vale o que ele digitou. */
+$('#origem').addEventListener('input', () => {
+  if (pontoOrigemSel) { pontoOrigemSel = null; $('#pontoOrigem').value = ''; }
+});
+$('#destino').addEventListener('input', () => {
+  if (pontoDestinoSel) { pontoDestinoSel = null; $('#pontoDestino').value = ''; }
+});
 
 /* Foto do passageiro (opcional): redimensiona no celular antes de
  * enviar — no máximo 256 px no lado maior, JPEG 0.8 — pra ficar
@@ -122,6 +194,8 @@ function aplicarPerfilConta(p) {
   if (p.nome) $('#nome').value = p.nome;
   if (p.fone) $('#fone').value = p.fone;
   if (p.endereco) $('#origem').value = p.endereco;
+  pontoOrigemSel = null;
+  $('#pontoOrigem').value = '';
   if (p.foto) {
     fotoDataUrl = p.foto;
     $('#fotoPreview').src = p.foto;
@@ -273,6 +347,7 @@ function aplicarPerfil() {
   if (p.nome && !$('#nome').value.trim()) $('#nome').value = p.nome;
   if (p.fone && !$('#fone').value.trim()) $('#fone').value = p.fone;
   if (p.endereco && !$('#origem').value.trim()) $('#origem').value = p.endereco;
+  if (p.endereco) { pontoOrigemSel = null; $('#pontoOrigem').value = ''; }
   if (p.foto) {
     fotoDataUrl = p.foto;
     $('#fotoPreview').src = p.foto;
@@ -296,6 +371,10 @@ $('#btnApagarPerfil').onclick = () => {
   perfilAtual = null;
   fotoDataUrl = null;
   minhaLocal = null;
+  pontoOrigemSel = null;
+  pontoDestinoSel = null;
+  $('#pontoOrigem').value = '';
+  $('#pontoDestino').value = '';
   $('#nome').value = '';
   $('#fone').value = '';
   $('#origem').value = '';
@@ -319,6 +398,9 @@ $('#btnLocal').onclick = () => {
   navigator.geolocation.getCurrentPosition(
     (pos) => {
       minhaLocal = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      // GPS vale pra origem: se tinha um ponto escolhido, ele sai.
+      pontoOrigemSel = null;
+      $('#pontoOrigem').value = '';
       $('#origem').value = '📍 Minha localização (GPS)';
       $('#origem').disabled = true;
       msg('Localização pegada. Agora digite o destino.', true);
@@ -336,7 +418,7 @@ $('#btnPreco').onclick = async () => {
   try {
     estimativa = await api('/api/public/estimate', {
       method: 'POST',
-      body: JSON.stringify({ origin: pontoOrigem(), destination: { text: destino } }),
+      body: JSON.stringify({ origin: pontoOrigem(), destination: pontoDestino() }),
     });
     $('#precoValor').textContent = BRL(estimativa.price);
     $('#precoDetalhe').textContent = `${estimativa.km} km · R$ ${Number(estimativa.farePerKm).toFixed(2).replace('.', ',')} por km`;
@@ -359,7 +441,7 @@ $('#btnPedir').onclick = async () => {
       method: 'POST',
       body: JSON.stringify({
         name: nome, phone: fone,
-        origin: pontoOrigem(), destination: { text: $('#destino').value.trim() },
+        origin: pontoOrigem(), destination: pontoDestino(),
         payment: $('#pagamento').value,
         ...(fotoDataUrl ? { photo: fotoDataUrl } : {}),
         ...(enderecoEnvio ? { address: enderecoEnvio } : {}),
@@ -551,6 +633,10 @@ $('#btnNova').onclick = () => {
   corridaId = null;
   fotoDataUrl = null;
   minhaLocal = null;
+  pontoOrigemSel = null;
+  pontoDestinoSel = null;
+  $('#pontoOrigem').value = '';
+  $('#pontoDestino').value = '';
   $('#foto').value = '';
   $('#fotoPreview').src = '';
   $('#fotoBox').classList.add('hidden');
@@ -570,6 +656,8 @@ $('#btnNova').onclick = () => {
 
 // Se já tem uma corrida em andamento, volta direto pro acompanhamento.
 (async function init() {
+  // Pontos de referência da cidade (pra quem não sabe a rua exata).
+  carregarPontos();
   // Conta logada: preenche com o perfil do servidor. Sem conta:
   // preenche com o pré-cadastro salvo neste aparelho.
   mostrarConta();

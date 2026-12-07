@@ -26,11 +26,13 @@ const STATUS = {
 
 async function carregar() {
   try {
-    const [rel, rides, cfg] = await Promise.all([
+    const [rel, rides, cfg, pts] = await Promise.all([
       api('/api/admin/reports'),
       api('/api/admin/rides'),
       api('/api/admin/settings'),
+      api('/api/admin/points'),
     ]);
+    pintarPontos(pts);
     $('#kTotal').textContent = BRL(rel.total);
     $('#kCorridas').textContent = rel.rideCount;
     $('#kPag').textContent = (Object.entries(rel.byPayment).map(([k, v]) => `${k === 'pix' ? 'Pix' : 'Dinheiro'}: ${BRL(v)}`).join(' · ') || 'Sem corridas finalizadas hoje.')
@@ -51,6 +53,60 @@ async function carregar() {
     if (String(e.message).includes('Não autorizado')) sair();
   }
 }
+
+/* Pontos de referência: o dono cadastra um lugar conhecido (nome
+ * + endereço) e ele aparece na lista do passageiro. Os pontos da
+ * lista inicial não têm botão de remover — só os cadastrados. */
+function pintarPontos(pts) {
+  const el = $('#listaPontos');
+  if (!el) return;
+  if (!pts || !pts.length) {
+    el.innerHTML = '<p class="muted">Nenhum ponto cadastrado.</p>';
+    return;
+  }
+  el.innerHTML = pts.map((p) => {
+    const remover = p.padrao ? '' : ` <button class="btn branco pequeno" data-ponto="${p.id}" type="button">✕ Tirar</button>`;
+    return `<p><b>${p.name}</b> <span class="muted">(${p.area} · ${p.type}${p.padrao ? ' · lista inicial' : ''})</span><br>
+      <span class="muted">${p.address}</span>${remover}</p>`;
+  }).join('');
+  el.querySelectorAll('[data-ponto]').forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        await api(`/api/admin/points/${btn.dataset.ponto}`, { method: 'DELETE' });
+        $('#msgPonto').innerHTML = '<div class="ok">Ponto removido.</div>';
+        carregar();
+      } catch (e) {
+        $('#msgPonto').innerHTML = `<div class="erro">${e.message}</div>`;
+      }
+    };
+  });
+}
+
+$('#btnAddPonto').onclick = async () => {
+  const nome = $('#pontoNome').value.trim();
+  const endereco = $('#pontoEndereco').value.trim();
+  if (!nome || !endereco) {
+    $('#msgPonto').innerHTML = '<div class="erro">Informe o nome do lugar e o endereço.</div>';
+    return;
+  }
+  try {
+    await api('/api/admin/points', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: nome,
+        address: endereco,
+        area: $('#pontoArea').value,
+        type: $('#pontoTipo').value,
+      }),
+    });
+    $('#pontoNome').value = '';
+    $('#pontoEndereco').value = '';
+    $('#msgPonto').innerHTML = '<div class="ok">Ponto adicionado — já aparece pro passageiro.</div>';
+    carregar();
+  } catch (e) {
+    $('#msgPonto').innerHTML = `<div class="erro">${e.message}</div>`;
+  }
+};
 
 $('#btnSalvar').onclick = async () => {
   try {

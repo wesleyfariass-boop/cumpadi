@@ -43,6 +43,35 @@
     </div>
 
     <div class="card">
+      <h2>📍 Pontos de referência</h2>
+      <p class="muted">Lugares conhecidos da cidade que o passageiro pode escolher em vez de digitar a rua. Os da lista inicial não podem ser removidos — só os que você cadastrar.</p>
+      <label>Nome do lugar (ex.: Farmácia do Zé)</label>
+      <input id="pontoNome" placeholder="Nome do lugar">
+      <label>Endereço (rua, número e bairro)</label>
+      <input id="pontoEndereco" placeholder="Rua, número e bairro">
+      <label>Área</label>
+      <select id="pontoArea">
+        <option value="Pindorama">Pindorama</option>
+        <option value="Coruripe">Coruripe</option>
+      </select>
+      <label>Tipo</label>
+      <select id="pontoTipo">
+        <option value="outro">Outro</option>
+        <option value="praça">Praça</option>
+        <option value="saúde">Saúde</option>
+        <option value="igreja">Igreja</option>
+        <option value="farmácia">Farmácia</option>
+        <option value="mercado">Mercado</option>
+        <option value="padaria">Padaria</option>
+        <option value="escola">Escola</option>
+        <option value="praia">Praia</option>
+      </select>
+      <button class="btn verde" id="btnAddPonto">Adicionar ponto</button>
+      <div id="msgPonto"></div>
+      <div id="listaPontos"></div>
+    </div>
+
+    <div class="card">
       <h2>⚙️ Configurações</h2>
       <label>Tarifa (R$ por km)</label>
       <input id="tarifa" type="number" step="0.10" min="0.5" max="20">
