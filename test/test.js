@@ -249,6 +249,47 @@ async function main() {
   ok(pendenteSemFoto2 && !pendenteSemFoto2.passenger.phone, 'oferta sem foto: telefone escondido');
   await post(`/api/rides/${semFoto2.body.id}/cancel`, {});
 
+  console.log('== pré-cadastro do passageiro ==');
+  const fotoPerfil = 'data:image/jpeg;base64,' + Buffer.from('foto-perfil').toString('base64');
+  // Corrida com foto e endereço cria o perfil (nome, foto, endereço).
+  const ridePerfil = await post('/api/rides', {
+    name: 'Cadastro', phone: '82999111333', origin: origem, destination: destino, payment: 'dinheiro',
+    photo: fotoPerfil, address: 'Rua das Flores, 123',
+  });
+  ok(ridePerfil.status === 201, 'corrida com perfil criada (201)');
+  const perfil1 = await j('/api/public/profile?phone=82999111333');
+  ok(perfil1.status === 200, 'perfil encontrado pelo WhatsApp (200)');
+  ok(perfil1.body.name === 'Cadastro', 'perfil guarda o nome');
+  ok(perfil1.body.photo === fotoPerfil, 'perfil guarda a foto de perfil');
+  ok(perfil1.body.address === 'Rua das Flores, 123', 'perfil guarda o endereço');
+  // Segunda corrida do mesmo passageiro, sem foto e com outro endereço:
+  // nome e endereço atualizam, a foto de perfil antiga é mantida.
+  const ridePerfil2 = await post('/api/rides', {
+    name: 'Cadastro Novo', phone: '82999111333', origin: origem, destination: destino, payment: 'dinheiro',
+    address: 'Av. Principal, 456',
+  });
+  ok(ridePerfil2.status === 201, 'segunda corrida do mesmo passageiro criada (201)');
+  const perfil2 = await j('/api/public/profile?phone=82999111333');
+  ok(perfil2.body.name === 'Cadastro Novo', 'perfil atualiza o nome');
+  ok(perfil2.body.photo === fotoPerfil, 'sem foto nova, a foto de perfil é mantida');
+  ok(perfil2.body.address === 'Av. Principal, 456', 'perfil atualiza o endereço');
+  await post(`/api/rides/${ridePerfil.body.id}/cancel`, {});
+  await post(`/api/rides/${ridePerfil2.body.id}/cancel`, {});
+  // WhatsApp sem cadastro: 404; telefone curto: 400.
+  const perfil404 = await j('/api/public/profile?phone=82999000000');
+  ok(perfil404.status === 404, 'WhatsApp sem cadastro dá 404');
+  const perfil400 = await j('/api/public/profile?phone=123');
+  ok(perfil400.status === 400, 'WhatsApp curto dá 400');
+  // Corrida sem foto e sem endereço continua funcionando e cria o perfil básico.
+  const rideSemPerfil = await post('/api/rides', {
+    name: 'Sem Cadastro', phone: '82999111444', origin: origem, destination: destino, payment: 'dinheiro',
+  });
+  ok(rideSemPerfil.status === 201, 'corrida sem foto e sem endereço continua funcionando (201)');
+  const perfil3 = await j('/api/public/profile?phone=82999111444');
+  ok(perfil3.status === 200 && perfil3.body.name === 'Sem Cadastro', 'perfil básico criado na corrida');
+  ok(perfil3.body.photo === null && perfil3.body.address === null, 'sem foto e sem endereço, o perfil fica sem os dois');
+  await post(`/api/rides/${rideSemPerfil.body.id}/cancel`, {});
+
   server.close();
   console.log(`\n${pass} passaram, ${fail} falharam`);
   process.exit(fail ? 1 : 0);
