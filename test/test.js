@@ -1,0 +1,176 @@
+'use strict';
+/* Testes do Cumpadi Rides: servidor real + Postgres em memória (pg-mem).
+ * Uso de coordenadas (lat/lng) — nenhum teste depende do Nominatim. */
+const { newDb } = require('pg-mem');
+const path = require('path');
+
+let pass = 0, fail = 0;
+function ok(cond, label) {
+  if (cond) { pass++; console.log('  ok - ' + label); }
+  else { fail++; console.log('  FALHOU - ' + label); }
+}
+
+async function main() {
+  // Troca o Pool do 'pg' pelo da pg-mem antes de carregar o server.js.
+  const db = newDb();
+  const pgMem = db.adapters.createPg();
+  const pgPath = require.resolve('pg');
+  require.cache[pgPath] = {
+    id: pgPath, filename: pgPath, loaded: true,
+    exports: { ...require('pg'), Pool: pgMem.Pool },
+  };
+
+  const { app, initDb, haversineKm, priceForKm } = require('../server.js');
+  await initDb();
+  const server = await new Promise((res) => {
+    const s = app.listen(0, () => res(s));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const j = async (p, opts) => {
+    const o = opts || {};
+    const r = await fetch(base + p, {
+      ...o,
+      headers: { 'Content-Type': 'application/json', ...(o.headers || {}) },
+    });
+    const body = await r.json().catch(() => ({}));
+    return { status: r.status, body };
+  };
+  const post = (p, body, headers) => j(p, { method: 'POST', body: JSON.stringify(body || {}), headers });
+
+  console.log('== funções puras ==');
+  const km = haversineKm({ lat: -9.75, lng: -36.0 }, { lat: -9.70, lng: -36.05 });
+  ok(km > 5 && km < 10, `haversine ~7.8km (deu ${km.toFixed(2)})`);
+  ok(priceForKm(5, 2).price === 10, 'preço 5km x R$2 = R$10');
+  ok(priceForKm(2.345, 2).km === 2.35, 'km arredondado em 2 casas');
+
+  console.log('== saúde e tarifa ==');
+  ok((await j('/api/health')).body.ok === true, 'health 200 ok:true');
+  const fare = await j('/api/public/fare');
+  ok(fare.body.farePerKm === 2 && fare.body.appName === 'Cumpadi', 'tarifa R$2/km, nome Cumpadi');
+
+  console.log('== estimativa e pedido ==');
+  const origem = { lat: -9.7545, lng: -36.0466, label: 'Praça da Bíblia' };
+  const destino = { lat: -9.7123, lng: -36.0289, label: 'Secretaria de Saúde' };
+  const est = await post('/api/public/estimate', { origin: origem, destination: destino });
+  ok(est.status === 200 && est.body.km > 0, `estimativa km=${est.body.km}`);
+  ok(Math.abs(est.body.price - est.body.km * 2) < 0.02, 'preço da estimativa = km x R$2');
+  const ruim = await post('/api/public/estimate', { origin: origem, destination: origem });
+  ok(ruim.status === 200 && ruim.body.price === 0, 'mesmo lugar dá preço zero na estimativa');
+
+  const badPhone = await post('/api/rides', { name: 'Ana', phone: '123', origin: origem, destination: destino });
+  ok(badPhone.status === 400, 'telefone curto rejeitado (400)');
+  const samePlace = await post('/api/rides', { name: 'Ana', phone: '82999111222', origin: origem, destination: origem });
+  ok(samePlace.status === 400, 'origem = destino rejeitado (400)');
+
+  const ride = await post('/api/rides', {
+    name: 'Ana Silva', phone: '82999111222', origin: origem, destination: destino, payment: 'pix',
+  });
+  ok(ride.status === 201, 'pedido da corrida criado (201)');
+  ok(ride.body.status === 'requested', 'corrida começa aguardando');
+  ok(ride.body.price === est.body.price, 'preço do pedido = preço da estimativa');
+  ok(!ride.body.payment, 'sem dados de pagamento antes do fim');
+  const rideId = ride.body.id;
+
+  console.log('== login do dono ==');
+  const loginErrado = await post('/api/admin/login', { password: 'errada' });
+  ok(loginErrado.status === 401, 'senha errada dá 401');
+  const login = await post('/api/admin/login', { password: 'cumpadi123' });
+  ok(login.status === 200 && login.body.token, 'login com cumpadi123 funciona');
+  const auth = { Authorization: 'Bearer ' + login.body.token };
+
+  console.log('== tela do motorista: só ele vê a corrida ==');
+  const semAuth = await j('/api/driver/rides');
+  ok(semAuth.status === 401, 'tela do motorista exige login (401)');
+  const lista = await j('/api/driver/rides', { headers: auth });
+  ok(lista.body.length === 1 && lista.body[0].id === rideId, 'só a corrida dele aparece pra ele');
+  ok(lista.body[0].passenger.name === 'Ana Silva', 'ele vê nome e telefone do passageiro');
+
+  console.log('== fluxo aceitar → chegou → iniciou → finalizou ==');
+  const aceitou = await post(`/api/driver/rides/${rideId}/accept`, {}, auth);
+  ok(aceitou.body.status === 'accepted', 'aceitou a corrida');
+  const aceitou2 = await post(`/api/driver/rides/${rideId}/accept`, {}, auth);
+  ok(aceitou2.status === 409, 'aceitar de novo dá 409');
+  const chegou = await post(`/api/driver/rides/${rideId}/arrived`, {}, auth);
+  ok(chegou.body.status === 'arrived', 'chegou no cliente');
+  const iniciou = await post(`/api/driver/rides/${rideId}/start`, {}, auth);
+  ok(iniciou.body.status === 'on_trip', 'iniciou a corrida');
+  const fim = await post(`/api/driver/rides/${rideId}/finish`, {}, auth);
+  ok(fim.body.status === 'finished', 'finalizou a corrida');
+  ok(fim.body.paymentStatus === 'pending', 'ao finalizar, pagamento continua pendente (não é dado como pago)');
+
+  console.log('== pagamento só no fim (Pix com QR) ==');
+  // Sem chave Pix cadastrada, não há QR — cadastra a chave no ADM.
+  await j('/api/admin/settings', { method: 'PUT', headers: auth, body: JSON.stringify({ pixKey: '82991116249' }) });
+  const track = await j(`/api/rides/${rideId}`);
+  ok(track.body.status === 'finished', 'passageiro vê corrida finalizada');
+  ok(track.body.payment && track.body.payment.method === 'pix', 'pagamento Pix aparece no fim');
+  ok(track.body.payment.status === 'pending', 'pagamento pendente até o motorista confirmar');
+  ok(typeof track.body.payment.pixPayload === 'string' && track.body.payment.pixPayload.startsWith('000201'), 'copia-e-cola Pix gerado');
+  ok(/^00020126/.test(track.body.payment.pixPayload), 'payload Pix no formato BR Code');
+  ok(typeof track.body.payment.qr === 'string' && track.body.payment.qr.startsWith('data:image/png'), 'QR Code Pix gerado');
+  const pago = await post(`/api/driver/rides/${rideId}/paid`, {}, auth);
+  ok(pago.body.paymentStatus === 'paid', 'motorista confirma "Pagamento recebido"');
+  const track2 = await j(`/api/rides/${rideId}`);
+  ok(track2.body.payment.status === 'paid', 'passageiro vê pagamento confirmado');
+
+  console.log('== pagar antes do fim é rejeitado ==');
+  const ride2 = await post('/api/rides', {
+    name: 'João', phone: '82999888777', origin: origem, destination: destino, payment: 'dinheiro',
+  });
+  const ride2Id = ride2.body.id;
+  const pagoCedo = await post(`/api/driver/rides/${ride2Id}/paid`, {}, auth);
+  ok(pagoCedo.status === 409, 'confirmar pagamento antes do fim dá 409');
+
+  console.log('== recusa volta a aguardar; passageiro pode cancelar ==');
+  const recusou = await post(`/api/driver/rides/${ride2Id}/refuse`, {}, auth);
+  ok(recusou.body.status === 'requested', 'recusa volta a aguardar');
+  const lista2 = await j('/api/driver/rides', { headers: auth });
+  ok(lista2.body.some((r) => r.id === ride2Id && r.status === 'requested'), 'corrida recusada continua na lista aguardando');
+  const cancelou = await post(`/api/rides/${ride2Id}/cancel`, {});
+  ok(cancelou.body.ok === true, 'passageiro cancela a corrida aguardando');
+  const track3 = await j(`/api/rides/${ride2Id}`);
+  ok(track3.body.status === 'cancelled', 'corrida cancelada');
+
+  console.log('== corrida em dinheiro: pagamento no fim sem Pix ==');
+  const ride3 = await post('/api/rides', {
+    name: 'Maria', phone: '82999777666', origin: origem, destination: destino, payment: 'dinheiro',
+  });
+  const ride3Id = ride3.body.id;
+  await post(`/api/driver/rides/${ride3Id}/accept`, {}, auth);
+  await post(`/api/driver/rides/${ride3Id}/arrived`, {}, auth);
+  await post(`/api/driver/rides/${ride3Id}/finish`, {}, auth);
+  const track4 = await j(`/api/rides/${ride3Id}`);
+  ok(track4.body.payment.method === 'dinheiro' && track4.body.payment.status === 'pending', 'dinheiro: valor final aparece, pendente');
+  ok(!track4.body.payment.qr, 'dinheiro não gera QR de Pix');
+
+  console.log('== tarifa muda o preço das próximas corridas ==');
+  await j('/api/admin/settings', { method: 'PUT', headers: auth, body: JSON.stringify({ farePerKm: 3 }) });
+  const fare3 = await j('/api/public/fare');
+  ok(fare3.body.farePerKm === 3, 'tarifa mudou pra R$3/km');
+  const ride4 = await post('/api/rides', {
+    name: 'Pedro', phone: '82999666555', origin: origem, destination: destino, payment: 'dinheiro',
+  });
+  ok(Math.abs(ride4.body.price - est.body.km * 3) < 0.03, 'nova corrida usa a tarifa nova');
+  await j('/api/admin/settings', { method: 'PUT', headers: auth, body: JSON.stringify({ farePerKm: 2 }) });
+
+  console.log('== ADM: corridas e relatório ==');
+  const admRides = await j('/api/admin/rides', { headers: auth });
+  ok(admRides.body.length === 4, 'ADM vê as 4 corridas do dia');
+  const rel = await j('/api/admin/reports', { headers: auth });
+  ok(rel.body.rideCount === 2, 'relatório conta só as 2 finalizadas');
+  ok(rel.body.amountToReceive > 0, 'relatório mostra valor a receber (corrida 3 sem confirmação)');
+  ok(rel.body.total > 0 && rel.body.byPayment.pix > 0 && rel.body.byPayment.dinheiro > 0, 'relatório soma por pagamento');
+
+  console.log('== senha nova ==');
+  await j('/api/admin/settings', { method: 'PUT', headers: auth, body: JSON.stringify({ newPassword: 'nova1234' }) });
+  const loginNovo = await post('/api/admin/login', { password: 'nova1234' });
+  ok(loginNovo.status === 200, 'senha nova funciona');
+  const loginVelho = await post('/api/admin/login', { password: 'cumpadi123' });
+  ok(loginVelho.status === 401, 'senha velha não funciona mais');
+
+  server.close();
+  console.log(`\n${pass} passaram, ${fail} falharam`);
+  process.exit(fail ? 1 : 0);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });
