@@ -567,11 +567,12 @@ app.get('/api/driver/rides', requireOwner, asyncHandler(async (req, res) => {
   const list = s.driverStatus === 'livre'
     ? rows
     : rows.filter((r) => r.status !== 'requested');
-  // A foto do passageiro só aparece DEPOIS que ele aceita a corrida:
-  // na oferta (aguardando) ela não vai no payload.
+  // Na oferta (aguardando), ele já vê NOME e FOTO do passageiro, pra
+  // saber quem é antes de aceitar. O TELEFONE continua escondido até
+  // aceitar — só aparece na corrida aceita, com o botão de ligar.
   res.json(list.map((r) => {
     const o = rideOut(r);
-    if (o.status === 'requested') o.photo = null;
+    if (o.status === 'requested') o.passenger.phone = null;
     return o;
   }));
 }));
