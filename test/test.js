@@ -211,9 +211,12 @@ async function main() {
   const rideFotoId = rideFoto.body.id;
   const listaFoto = await j('/api/driver/rides', { headers: auth });
   const pendente = listaFoto.body.find((r) => r.id === rideFotoId);
-  ok(pendente && !pendente.photo, 'antes de aceitar, a foto não aparece pra ele');
+  ok(pendente && pendente.photo === fotoJpeg, 'na oferta, a foto aparece pra ele antes de aceitar');
+  ok(pendente && pendente.passenger.name === 'Foto', 'na oferta, o nome aparece pra ele antes de aceitar');
+  ok(pendente && !pendente.passenger.phone, 'na oferta, o telefone fica escondido até aceitar');
   const aceitouFoto = await post(`/api/driver/rides/${rideFotoId}/accept`, {}, auth);
   ok(aceitouFoto.body.status === 'accepted' && aceitouFoto.body.photo === fotoJpeg, 'depois de aceitar, a foto aparece');
+  ok(aceitouFoto.body.passenger.phone === '82999111222', 'depois de aceitar, o telefone aparece');
   const listaFoto2 = await j('/api/driver/rides', { headers: auth });
   ok(listaFoto2.body.some((r) => r.id === rideFotoId && r.photo === fotoJpeg), 'corrida aceita lista a foto');
   const semFoto = await post('/api/rides', {
@@ -234,6 +237,17 @@ async function main() {
   ok(admFoto.body.some((r) => r.id === rideFotoId && r.photo === fotoJpeg), 'ADM vê a foto da corrida');
   const fimFoto = await post(`/api/driver/rides/${rideFotoId}/finish`, {}, auth);
   ok(fimFoto.body.status === 'finished', 'corrida com foto finalizada (motorista volta pra Livre)');
+  // Oferta sem foto: o nome aparece, sem foto, telefone escondido.
+  const semFoto2 = await post('/api/rides', {
+    name: 'Sem Foto 2', phone: '82999111222', origin: origem, destination: destino, payment: 'dinheiro',
+  });
+  ok(semFoto2.status === 201, 'corrida sem foto criada (201)');
+  const listaSemFoto2 = await j('/api/driver/rides', { headers: auth });
+  const pendenteSemFoto2 = listaSemFoto2.body.find((r) => r.id === semFoto2.body.id);
+  ok(pendenteSemFoto2 && pendenteSemFoto2.passenger.name === 'Sem Foto 2', 'oferta sem foto: o nome aparece');
+  ok(pendenteSemFoto2 && !pendenteSemFoto2.photo, 'oferta sem foto: sem foto, sem quebrar');
+  ok(pendenteSemFoto2 && !pendenteSemFoto2.passenger.phone, 'oferta sem foto: telefone escondido');
+  await post(`/api/rides/${semFoto2.body.id}/cancel`, {});
 
   server.close();
   console.log(`\n${pass} passaram, ${fail} falharam`);
