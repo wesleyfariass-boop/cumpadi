@@ -52,6 +52,34 @@ em Configurações > Nova senha (ou defina `ADMIN_PASSWORD` antes do deploy).
 > comandos do Railway e escolha **"Deploy latest commit"** — um "Redeploy"
 > comum só reconstrói o commit antigo.
 
+## Como subir na Vercel + Supabase (grátis, sem cartão)
+
+Rota gratuita quando o Railway não deixa criar projeto novo:
+
+1. **Supabase** (https://supabase.com, login com o Google): crie um
+   projeto novo (plano Free) e, em Project Settings → Database, copie a
+   **Connection string** (URI). Ela já vem com SSL — o app trata isso
+   sozinho. Se preferir, dá pra usar também `PGSSLMODE=require`.
+2. **GitHub**: suba todos os arquivos desta pasta (incluindo `api/` e
+   `vercel.json`).
+3. **Vercel** (https://vercel.com, login com o Google, plano Hobby):
+   importe o repositório. Não precisa mudar nada de build — a Vercel
+   detecta o Node e usa `api/index.js` como função serverless.
+4. Em Settings → Environment Variables do projeto na Vercel, adicione:
+   - `DATABASE_URL` = a connection string do Supabase (a URI, com a
+     senha do banco);
+   - `ADMIN_PASSWORD` = a senha do motorista e do ADM (se não definir,
+     vale `cumpadi123`);
+   - `ADMIN_TOKEN_SECRET` = qualquer valor aleatório.
+5. Faça o deploy (Redeploy se mudar variável depois). Abra o link
+   público: `/` é o passageiro, `/motorista` é a tela do motorista,
+   `/admin` é o painel do dono.
+
+> No plano Hobby da Vercel a função pode "dormir" sem uso e demorar
+> alguns segundos na primeira chamada depois de um tempo parado. O
+> Railway continua funcionando do mesmo jeito de antes — nada mudou
+> pra ele (`node server.js`, `railway.json` e `Dockerfile` intactos).
+
 ## Rodar local
 
 ```bash

@@ -7,6 +7,9 @@
  *    aceita/recusa, rota, chegou, finalizou)
  *  - Painel do dono em `/admin` (corridas, tarifa R$/km, relatório do dia)
  *  - Banco Postgres via DATABASE_URL (Railway: referenciar o Postgres).
+ *    Funciona também com o Postgres do Supabase (SSL já tratado no Pool).
+ *  - Vercel (grátis): a entrada serverless é api/index.js, que importa
+ *    este app sem escutar porta; ver vercel.json e o README.
  *
  * Regras de negócio (confirmadas pelo dono):
  *  - Só ele dirige: não há cadastro de motorista, nem oferta para vários.
@@ -42,7 +45,10 @@ const TOKEN_SECRET = process.env.ADMIN_TOKEN_SECRET || crypto.randomBytes(32).to
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DATABASE_URL && /railway|render|neon|supabase/i.test(process.env.DATABASE_URL)
+  // Supabase exige SSL (assim como Railway/Render/Neon). A URL do Supabase
+  // contém "supabase"; PGSSLMODE=require também liga o SSL.
+  ssl: (process.env.DATABASE_URL && /railway|render|neon|supabase/i.test(process.env.DATABASE_URL))
+      || process.env.PGSSLMODE === 'require'
     ? { rejectUnauthorized: false }
     : undefined,
 });
