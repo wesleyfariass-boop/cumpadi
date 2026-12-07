@@ -21,7 +21,7 @@ async function main() {
     exports: { ...require('pg'), Pool: pgMem.Pool },
   };
 
-  const { app, initDb, haversineKm, priceForKm, pool } = require('../cumpadi.js');
+  const { app, initDb, haversineKm, priceForKm, pool, DEFAULT_POINTS } = require('../cumpadi.js');
   await initDb();
   const server = await new Promise((res) => {
     const s = app.listen(0, () => res(s));
@@ -437,6 +437,79 @@ async function main() {
   ok(msgAposCanc.status === 409, 'bate-papo fecha depois do cancelamento (409)');
   const fimEspera = await post(`/api/driver/rides/${rideEsperaId}/finish`, {}, auth);
   ok(fimEspera.body.status === 'finished', 'corrida da espera finalizada (limpeza)');
+
+  console.log('== pontos de referência da cidade ==');
+  const pts = await j('/api/public/points');
+  ok(pts.status === 200 && Array.isArray(pts.body), 'lista pública de pontos volta (200)');
+  ok(pts.body.length === DEFAULT_POINTS.length, `lista pública tem os ${DEFAULT_POINTS.length} pontos iniciais`);
+  const nomes = pts.body.map((p) => p.name);
+  ok(nomes.includes('Praça da Bíblia'), 'lista tem a Praça da Bíblia');
+  ok(nomes.includes('Secretaria de Saúde'), 'lista tem a Secretaria de Saúde');
+  ok(nomes.includes('Farmácia Permanente') && nomes.includes('Farmácia Pague Menos'), 'lista tem farmácias');
+  ok(nomes.includes('Mercado Público de Coruripe') && nomes.includes('Ponto Certo Supermercado'), 'lista tem mercados');
+  ok(nomes.includes('Padaria Pop') && nomes.includes('Andrade Padaria & Pizzaria'), 'lista tem padarias');
+  ok(nomes.includes('Escola Estadual Djalma Barros Siqueira') && nomes.includes('Escola Municipal Liége Gama Rocha'), 'lista tem escolas');
+  ok(nomes.includes('Praia da Lagoa do Pau') && nomes.includes('Pontal de Coruripe'), 'lista tem praias');
+  ok(pts.body.some((p) => p.area === 'Pindorama') && pts.body.some((p) => p.area === 'Coruripe'), 'lista tem pontos de Pindorama e de Coruripe');
+  ok(pts.body.every((p) => p.name && p.address && p.type), 'todo ponto tem nome, endereço e tipo');
+  ok(pts.body.every((p) => p.padrao === true), 'pontos iniciais são marcados como padrão');
+
+  // Escolher um ponto como destino calcula o preço do mesmo jeito
+  // que digitar o endereço dele: os dois passam pelo mesmo
+  // {text} + geocodificação. O Nominatim é simulado (resposta
+  // fixa) pra não depender da internet; as chamadas pro servidor
+  // local passam direto.
+  const fetchOriginal = global.fetch;
+  global.fetch = async (url, opts) => {
+    if (String(url).includes('nominatim.openstreetmap.org')) {
+      return { ok: true, json: async () => [{ lat: '-9.7123', lon: '-36.0289', display_name: 'Ponto, Coruripe, AL' }] };
+    }
+    return fetchOriginal(url, opts);
+  };
+  const pontoBiblia = pts.body.find((p) => p.name === 'Praça da Bíblia');
+  const estDigitado = await post('/api/public/estimate', { origin: origem, destination: { text: pontoBiblia.address } });
+  const estPonto = await post('/api/public/estimate', { origin: origem, destination: { text: pontoBiblia.address, label: pontoBiblia.name } });
+  ok(estDigitado.status === 200 && estPonto.status === 200, 'estimativa com endereço do ponto funciona (200)');
+  ok(estPonto.body.km === estDigitado.body.km && estPonto.body.price === estDigitado.body.price, 'ponto escolhido e endereço digitado dão o mesmo preço');
+  ok(estPonto.body.destination.label === 'Praça da Bíblia', 'estimativa com ponto mostra o nome do ponto');
+  ok(Math.abs(estPonto.body.price - estPonto.body.km * 2) < 0.02, 'preço do ponto = km x R$2');
+  // Corrida com ponto de referência como destino é criada direito.
+  const ridePonto = await post('/api/rides', {
+    name: 'Ponto', phone: '82999111999', origin: origem,
+    destination: { text: pontoBiblia.address, label: pontoBiblia.name }, payment: 'dinheiro',
+  });
+  ok(ridePonto.status === 201, 'corrida com ponto como destino criada (201)');
+  ok(ridePonto.body.destination.label === 'Praça da Bíblia', 'corrida guarda o nome do ponto como destino');
+  ok(ridePonto.body.price === estPonto.body.price, 'preço da corrida com ponto = preço da estimativa');
+  await post(`/api/rides/${ridePonto.body.id}/cancel`, {});
+  global.fetch = fetchOriginal;
+
+  console.log('== ADM: cadastrar e tirar pontos ==');
+  const ptsSemAuth = await j('/api/admin/points');
+  ok(ptsSemAuth.status === 401, 'listar pontos no ADM sem login dá 401');
+  const addSemAuth = await post('/api/admin/points', { name: 'X', address: 'Rua Y, 1' });
+  ok(addSemAuth.status === 401, 'cadastrar ponto sem login dá 401');
+  const addSemNome = await post('/api/admin/points', { address: 'Rua Y, 1' }, auth);
+  ok(addSemNome.status === 400, 'cadastrar ponto sem nome dá 400');
+  const addPonto = await post('/api/admin/points', {
+    name: 'Teste Ponto', address: 'Rua Teste, 1, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'outro',
+  }, auth);
+  ok(addPonto.status === 201 && String(addPonto.body.id).startsWith('adm-'), 'dono cadastra ponto (201)');
+  ok(addPonto.body.padrao === false, 'ponto do dono não é da lista inicial');
+  const ptsComNovo = await j('/api/public/points');
+  ok(ptsComNovo.body.some((p) => p.id === addPonto.body.id && p.name === 'Teste Ponto'), 'ponto do ADM aparece na lista do passageiro');
+  ok(ptsComNovo.body.length === DEFAULT_POINTS.length + 1, 'lista pública cresce com o ponto do ADM');
+  const delSemAuth = await j(`/api/admin/points/${addPonto.body.id}`, { method: 'DELETE' });
+  ok(delSemAuth.status === 401, 'tirar ponto sem login dá 401');
+  const delPadrao = await j('/api/admin/points/padrao-0', { method: 'DELETE', headers: auth });
+  ok(delPadrao.status === 400, 'ponto da lista inicial não pode ser removido (400)');
+  const delPonto = await j(`/api/admin/points/${addPonto.body.id}`, { method: 'DELETE', headers: auth });
+  ok(delPonto.status === 200 && delPonto.body.ok === true, 'dono tira o ponto que cadastrou (200)');
+  const ptsSemNovo = await j('/api/public/points');
+  ok(!ptsSemNovo.body.some((p) => p.id === addPonto.body.id), 'ponto removido some da lista do passageiro');
+  ok(ptsSemNovo.body.length === DEFAULT_POINTS.length, 'lista pública volta ao tamanho inicial');
+  const delDeNovo = await j(`/api/admin/points/${addPonto.body.id}`, { method: 'DELETE', headers: auth });
+  ok(delDeNovo.status === 404, 'tirar ponto que não existe dá 404');
 
   server.close();
   console.log(`\n${pass} passaram, ${fail} falharam`);
