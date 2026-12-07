@@ -11,7 +11,10 @@
  * Regras de negócio (confirmadas pelo dono):
  *  - Só ele dirige: não há cadastro de motorista, nem oferta para vários.
  *    O pedido da corrida vai direto pra tela dele; ele aceita ou recusa.
- *  - Preço por distância: R$ 2,00 por km (configurável no painel).
+ *  - Status do motorista: Livre, Em outra corrida (automático) ou Off.
+ *    Livre recebe corridas; em outra corrida e Off não. Aceitar uma
+ *    corrida mostra "Em outra corrida" sozinho; finalizar volta pra
+ *    Livre sozinho. Ele nunca aperta "Em outra corrida" — não há botão.
  *    Preço e total são calculados no servidor, nunca no que o navegador manda.
  *  - Distância: geocodificação dos endereços no OpenStreetMap Nominatim
  *    (grátis, sem chave) + distância haversine. Com coordenadas (GPS do
@@ -229,6 +232,7 @@ async function initDb() {
       ('driver_name', 'Cumpadi'),
       ('vehicle', ''),
       ('pix_key', ''),
+      ('driver_status', 'off'),
       ('password_hash', $1)
     ON CONFLICT (key) DO NOTHING;
   `, [sha256(ADMIN_PASSWORD)]);
@@ -244,7 +248,18 @@ async function getSettings() {
     driverName: s.driver_name || 'Cumpadi',
     vehicle: s.vehicle || '',
     pixKey: s.pix_key || '',
+    driverStatus: DRIVER_STATUSES.includes(s.driver_status) ? s.driver_status : 'off',
   };
+}
+
+const DRIVER_STATUSES = ['livre', 'em_corrida', 'off'];
+
+/** Grava o status do motorista (Livre / Em outra corrida / Off). */
+async function setDriverStatus(status) {
+  await pool.query(
+    "INSERT INTO settings (key, value) VALUES ('driver_status', $1) ON CONFLICT (key) DO UPDATE SET value = $1",
+    [status]
+  );
 }
 
 async function getPasswordHash() {
@@ -403,12 +418,34 @@ app.post('/api/admin/login', asyncHandler(async (req, res) => {
 /* Tela do motorista (só o dono)                                       */
 /* ------------------------------------------------------------------ */
 
-/** Corridas aguardando + corrida ativa dele. */
+/** Status do motorista (Livre / Em outra corrida / Off). */
+app.get('/api/driver/status', requireOwner, asyncHandler(async (req, res) => {
+  const s = await getSettings();
+  res.json({ status: s.driverStatus });
+}));
+
+/** Motorista muda o próprio status — só Livre ou Off.
+ *  "Em outra corrida" é automático (aceitar/finalizar) e não é aceito aqui. */
+app.post('/api/driver/status', requireOwner, asyncHandler(async (req, res) => {
+  const status = String((req.body && req.body.status) || '').trim().toLowerCase();
+  if (!['livre', 'off'].includes(status)) {
+    return res.status(400).json({ error: 'Status inválido. Use Livre ou Off.' });
+  }
+  await setDriverStatus(status);
+  res.json({ status });
+}));
+
+/** Corridas aguardando + corrida ativa dele. Corridas aguardando só
+ *  aparecem quando ele está Livre — em outra corrida ou Off não recebem oferta. */
 app.get('/api/driver/rides', requireOwner, asyncHandler(async (req, res) => {
+  const s = await getSettings();
   const { rows } = await pool.query(
     "SELECT * FROM rides WHERE status IN ('requested','accepted','arrived','on_trip') ORDER BY created_at"
   );
-  res.json(rows.map(rideOut));
+  const list = s.driverStatus === 'livre'
+    ? rows
+    : rows.filter((r) => r.status !== 'requested');
+  res.json(list.map(rideOut));
 }));
 
 /** Aceitar a corrida. */
@@ -422,6 +459,8 @@ app.post('/api/driver/rides/:id/accept', requireOwner, asyncHandler(async (req, 
     "UPDATE rides SET status = 'accepted', accepted_at = NOW() WHERE id = $1 RETURNING *",
     [req.params.id]
   );
+  // Aceitou: fica "Em outra corrida" sozinho.
+  await setDriverStatus('em_corrida');
   res.json(rideOut(upd.rows[0]));
 }));
 
@@ -477,6 +516,8 @@ app.post('/api/driver/rides/:id/finish', requireOwner, asyncHandler(async (req, 
     "UPDATE rides SET status = 'finished', finished_at = NOW() WHERE id = $1 RETURNING *",
     [req.params.id]
   );
+  // Finalizou: volta pra Livre sozinho, pronto pra próxima.
+  await setDriverStatus('livre');
   res.json(rideOut(upd.rows[0]));
 }));
 
