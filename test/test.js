@@ -3,6 +3,7 @@
  * Uso de coordenadas (lat/lng) — nenhum teste depende do Nominatim. */
 const { newDb } = require('pg-mem');
 const path = require('path');
+const crypto = require('crypto');
 
 let pass = 0, fail = 0;
 function ok(cond, label) {
@@ -20,7 +21,7 @@ async function main() {
     exports: { ...require('pg'), Pool: pgMem.Pool },
   };
 
-  const { app, initDb, haversineKm, priceForKm } = require('../cumpadi.js');
+  const { app, initDb, haversineKm, priceForKm, pool } = require('../cumpadi.js');
   await initDb();
   const server = await new Promise((res) => {
     const s = app.listen(0, () => res(s));
@@ -249,46 +250,111 @@ async function main() {
   ok(pendenteSemFoto2 && !pendenteSemFoto2.passenger.phone, 'oferta sem foto: telefone escondido');
   await post(`/api/rides/${semFoto2.body.id}/cancel`, {});
 
-  console.log('== pré-cadastro do passageiro ==');
+  console.log('== conta do passageiro (login próprio) ==');
   const fotoPerfil = 'data:image/jpeg;base64,' + Buffer.from('foto-perfil').toString('base64');
-  // Corrida com foto e endereço cria o perfil (nome, foto, endereço).
+  // Corrida de convidado cria o perfil básico (sem senha).
   const ridePerfil = await post('/api/rides', {
     name: 'Cadastro', phone: '82999111333', origin: origem, destination: destino, payment: 'dinheiro',
     photo: fotoPerfil, address: 'Rua das Flores, 123',
   });
   ok(ridePerfil.status === 201, 'corrida com perfil criada (201)');
-  const perfil1 = await j('/api/public/profile?phone=82999111333');
-  ok(perfil1.status === 200, 'perfil encontrado pelo WhatsApp (200)');
-  ok(perfil1.body.name === 'Cadastro', 'perfil guarda o nome');
-  ok(perfil1.body.photo === fotoPerfil, 'perfil guarda a foto de perfil');
-  ok(perfil1.body.address === 'Rua das Flores, 123', 'perfil guarda o endereço');
-  // Segunda corrida do mesmo passageiro, sem foto e com outro endereço:
-  // nome e endereço atualizam, a foto de perfil antiga é mantida.
-  const ridePerfil2 = await post('/api/rides', {
-    name: 'Cadastro Novo', phone: '82999111333', origin: origem, destination: destino, payment: 'dinheiro',
-    address: 'Av. Principal, 456',
+  // Sem login, o perfil NÃO pode ser lido por número nenhum.
+  const perfilSemLogin = await j('/api/passenger/profile');
+  ok(perfilSemLogin.status === 401, 'perfil sem login dá 401');
+  const perfilAntigo = await j('/api/public/profile?phone=82999111333');
+  ok(perfilAntigo.status === 404, 'restauração por número sem login não existe mais (404)');
+  // Criar a conta com o mesmo número aproveita o cadastro: nome,
+  // foto e endereço antigos são mantidos.
+  const registro = await post('/api/passenger/register', {
+    name: 'Cadastro', phone: '82999111333', password: 'senha1234',
   });
-  ok(ridePerfil2.status === 201, 'segunda corrida do mesmo passageiro criada (201)');
-  const perfil2 = await j('/api/public/profile?phone=82999111333');
-  ok(perfil2.body.name === 'Cadastro Novo', 'perfil atualiza o nome');
-  ok(perfil2.body.photo === fotoPerfil, 'sem foto nova, a foto de perfil é mantida');
-  ok(perfil2.body.address === 'Av. Principal, 456', 'perfil atualiza o endereço');
+  ok(registro.status === 201 && registro.body.token, 'criar conta com o número do cadastro funciona (201)');
+  ok(registro.body.name === 'Cadastro', 'conta criada mantém o nome do cadastro');
+  ok(registro.body.photo === fotoPerfil, 'conta criada mantém a foto de perfil');
+  ok(registro.body.address === 'Rua das Flores, 123', 'conta criada mantém o endereço');
+  const tokenA = registro.body.token;
+  const authA = { Authorization: 'Bearer ' + tokenA };
+  const perfilA = await j('/api/passenger/profile', { headers: authA });
+  ok(perfilA.status === 200 && perfilA.body.name === 'Cadastro', 'com o token, o próprio perfil volta (200)');
+  ok(perfilA.body.photo === fotoPerfil, 'com o token, a foto de perfil volta');
+  // A senha NÃO é guardada em texto: só o hash no banco.
+  const hashRow = await pool.query('SELECT password_hash FROM passengers WHERE phone = $1', ['82999111333']);
+  const hashEsperado = crypto.createHash('sha256').update('82999111333:senha1234').digest('hex');
+  ok(hashRow.rows[0].password_hash === hashEsperado, 'senha guardada como hash, nunca em texto');
+  ok(hashRow.rows[0].password_hash !== 'senha1234', 'o hash não é a senha em texto');
+  // Criar conta de novo no mesmo número: 409. Senha curta: 400.
+  const registro2 = await post('/api/passenger/register', {
+    name: 'Cadastro', phone: '82999111333', password: 'outra1234',
+  });
+  ok(registro2.status === 409, 'criar conta duas vezes no mesmo número dá 409');
+  const registroCurto = await post('/api/passenger/register', {
+    name: 'Curto', phone: '82999111555', password: '123',
+  });
+  ok(registroCurto.status === 400, 'senha com menos de 4 caracteres dá 400');
+  const registroFone = await post('/api/passenger/register', {
+    name: 'Fone', phone: '123', password: 'senha1234',
+  });
+  ok(registroFone.status === 400, 'WhatsApp curto na conta dá 400');
+  // Login: senha errada dá 401; senha certa dá token.
+  const loginErradoP = await post('/api/passenger/login', { phone: '82999111333', password: 'errada' });
+  ok(loginErradoP.status === 401, 'login com senha errada dá 401');
+  const loginSemConta = await post('/api/passenger/login', { phone: '82999000000', password: 'senha1234' });
+  ok(loginSemConta.status === 401, 'login sem conta dá 401');
+  const loginP = await post('/api/passenger/login', { phone: '82999111333', password: 'senha1234' });
+  ok(loginP.status === 200 && loginP.body.token, 'login com WhatsApp + senha funciona');
+  // Outra conta não vê o perfil desta: cada token só vê o próprio.
+  const registroB = await post('/api/passenger/register', {
+    name: 'Outra Pessoa', phone: '82999111666', password: 'senha9999',
+    photo: fotoPerfil, address: 'Rua B, 9',
+  });
+  ok(registroB.status === 201, 'segunda conta criada (201)');
+  const authB = { Authorization: 'Bearer ' + registroB.body.token };
+  const perfilB = await j('/api/passenger/profile', { headers: authB });
+  ok(perfilB.body.name === 'Outra Pessoa' && perfilB.body.phone === '82999111666', 'o token B só vê o perfil B, nunca o A');
+  const perfilA2 = await j('/api/passenger/profile', { headers: authA });
+  ok(perfilA2.body.name === 'Cadastro' && perfilA2.body.phone === '82999111333', 'o token A continua vendo só o perfil A');
+  // Editar o próprio cadastro: nome e endereço mudam; sem login dá 401.
+  const putSemLogin = await j('/api/passenger/profile', { method: 'PUT', body: JSON.stringify({ name: 'X' }) });
+  ok(putSemLogin.status === 401, 'editar perfil sem login dá 401');
+  const putPerfil = await j('/api/passenger/profile', {
+    method: 'PUT', headers: authA, body: JSON.stringify({ name: 'Cadastro Novo', address: 'Av. Principal, 456' }),
+  });
+  ok(putPerfil.status === 200 && putPerfil.body.name === 'Cadastro Novo', 'editar o próprio perfil funciona');
+  ok(putPerfil.body.address === 'Av. Principal, 456', 'endereço do perfil atualizado');
+  ok(putPerfil.body.photo === fotoPerfil, 'editar sem foto nova mantém a foto de perfil');
+  // Corrida de CONVIDADO com o número de quem tem conta NÃO muda o
+  // cadastro dele — senão qualquer um mudava os dados de outra pessoa.
+  const fotoOutra = 'data:image/jpeg;base64,' + Buffer.from('foto-outra').toString('base64');
+  const rideConvidado = await post('/api/rides', {
+    name: 'Intruso', phone: '82999111333', origin: origem, destination: destino, payment: 'dinheiro',
+    photo: fotoOutra, address: 'Rua do Intruso, 1',
+  });
+  ok(rideConvidado.status === 201, 'corrida de convidado com número de conta continua funcionando (201)');
+  const perfilAposIntruso = await j('/api/passenger/profile', { headers: authA });
+  ok(perfilAposIntruso.body.name === 'Cadastro Novo', 'corrida de convidado não muda o nome da conta');
+  ok(perfilAposIntruso.body.photo === fotoPerfil, 'corrida de convidado não muda a foto da conta');
+  ok(perfilAposIntruso.body.address === 'Av. Principal, 456', 'corrida de convidado não muda o endereço da conta');
+  await post(`/api/rides/${rideConvidado.body.id}/cancel`, {});
+  // Corrida LOGADA com o próprio número atualiza o cadastro dele.
+  const rideLogada = await post('/api/rides', {
+    name: 'Cadastro Logado', phone: '82999111333', origin: origem, destination: destino, payment: 'dinheiro',
+    address: 'Rua Nova, 789',
+  }, authA);
+  ok(rideLogada.status === 201, 'corrida logada criada (201)');
+  const perfilAposLogada = await j('/api/passenger/profile', { headers: authA });
+  ok(perfilAposLogada.body.name === 'Cadastro Logado', 'corrida logada atualiza o nome da conta');
+  ok(perfilAposLogada.body.address === 'Rua Nova, 789', 'corrida logada atualiza o endereço da conta');
+  ok(perfilAposLogada.body.photo === fotoPerfil, 'corrida logada sem foto mantém a foto de perfil');
+  await post(`/api/rides/${rideLogada.body.id}/cancel`, {});
+  // Corrida sem login continua funcionando (convidado, sem cadastro).
+  const rideSemConta = await post('/api/rides', {
+    name: 'Sem Conta', phone: '82999111444', origin: origem, destination: destino, payment: 'dinheiro',
+  });
+  ok(rideSemConta.status === 201, 'corrida de convidado sem login continua funcionando (201)');
+  const perfilSemConta = await j('/api/passenger/profile');
+  ok(perfilSemConta.status === 401, 'convidado não tem perfil pra ler (401 sem login)');
+  await post(`/api/rides/${rideSemConta.body.id}/cancel`, {});
   await post(`/api/rides/${ridePerfil.body.id}/cancel`, {});
-  await post(`/api/rides/${ridePerfil2.body.id}/cancel`, {});
-  // WhatsApp sem cadastro: 404; telefone curto: 400.
-  const perfil404 = await j('/api/public/profile?phone=82999000000');
-  ok(perfil404.status === 404, 'WhatsApp sem cadastro dá 404');
-  const perfil400 = await j('/api/public/profile?phone=123');
-  ok(perfil400.status === 400, 'WhatsApp curto dá 400');
-  // Corrida sem foto e sem endereço continua funcionando e cria o perfil básico.
-  const rideSemPerfil = await post('/api/rides', {
-    name: 'Sem Cadastro', phone: '82999111444', origin: origem, destination: destino, payment: 'dinheiro',
-  });
-  ok(rideSemPerfil.status === 201, 'corrida sem foto e sem endereço continua funcionando (201)');
-  const perfil3 = await j('/api/public/profile?phone=82999111444');
-  ok(perfil3.status === 200 && perfil3.body.name === 'Sem Cadastro', 'perfil básico criado na corrida');
-  ok(perfil3.body.photo === null && perfil3.body.address === null, 'sem foto e sem endereço, o perfil fica sem os dois');
-  await post(`/api/rides/${rideSemPerfil.body.id}/cancel`, {});
 
   server.close();
   console.log(`\n${pass} passaram, ${fail} falharam`);
