@@ -206,6 +206,23 @@ function priceForKm(km, farePerKm) {
   return { km: Math.round(km * 100) / 100, price };
 }
 
+/* Foto do passageiro (opcional): o navegador manda um data URL
+ * (JPEG ou PNG, já redimensionado no cliente). Limite de ~300 KB
+ * para a foto não estourar o banco nem o limite de 1 MB do JSON.
+ * Retorna a string limpa, ou null quando não veio foto.
+ * Lança Error('foto_invalida') ou Error('foto_grande'). */
+const MAX_PHOTO_BYTES = 300 * 1024;
+function validatePhoto(photo) {
+  if (photo === undefined || photo === null || photo === '') return null;
+  if (typeof photo !== 'string') throw new Error('foto_invalida');
+  const p = photo.trim();
+  const m = /^data:image\/(jpeg|png);base64,([A-Za-z0-9+/=]+)$/.exec(p);
+  if (!m) throw new Error('foto_invalida');
+  const bytes = Math.ceil(m[2].length * 3 / 4);
+  if (bytes > MAX_PHOTO_BYTES) throw new Error('foto_grande');
+  return p;
+}
+
 /* ------------------------------------------------------------------ */
 /* Pix copia-e-cola (BR Code estático, padrão do Banco Central)        */
 /* ------------------------------------------------------------------ */
@@ -290,6 +307,19 @@ async function initDbReal() {
     // 42710 duplicate_object, 42P07 duplicate_table, 23505 unique_violation
     if (!['42710', '42P07', '23505'].includes(err && err.code)) throw err;
   }
+  // Coluna da foto do passageiro (adicionada depois do lançamento):
+  // o CREATE TABLE acima não muda tabelas que já existem, então a
+  // coluna entra por ALTER. Rodar de novo não pode quebrar: no
+  // Postgres de verdade, coluna duplicada é o erro 42701; na pg-mem
+  // dos testes o erro vem sem código, com "already exists" na
+  // mensagem. Corrida entre cold starts cai nos mesmos códigos do DDL.
+  try {
+    await pool.query('ALTER TABLE rides ADD COLUMN passenger_photo TEXT');
+  } catch (err) {
+    const code = err && err.code;
+    const msg = String((err && err.message) || '');
+    if (!['42701', '42710', '42P07', '23505'].includes(code) && !/already exists/i.test(msg)) throw err;
+  }
   await pool.query(`
     INSERT INTO settings (key, value) VALUES
       ('app_name', 'Cumpadi'),
@@ -354,6 +384,7 @@ function rideOut(r) {
     id: r.id,
     date: r.ride_date instanceof Date ? r.ride_date.toISOString().slice(0, 10) : String(r.ride_date).slice(0, 10),
     passenger: { name: r.passenger_name, phone: r.passenger_phone },
+    photo: r.passenger_photo || null,
     origin: { label: r.origin_label, lat: r.origin_lat, lng: r.origin_lng },
     destination: { label: r.dest_label, lat: r.dest_lat, lng: r.dest_lng },
     distanceKm: Number(r.distance_km),
@@ -435,14 +466,23 @@ app.post('/api/rides', asyncHandler(async (req, res) => {
     }
     return res.status(400).json({ error: 'Informe origem e destino.' });
   }
+  let photo = null;
+  try {
+    photo = validatePhoto(b.photo);
+  } catch (e) {
+    if (e.message === 'foto_grande') {
+      return res.status(400).json({ error: 'Foto muito grande. Tire outra foto.' });
+    }
+    return res.status(400).json({ error: 'Foto inválida. Envie uma foto JPG ou PNG.' });
+  }
   const km = haversineKm(origin, dest);
   if (km < 0.05) return res.status(400).json({ error: 'Origem e destino são o mesmo lugar.' });
   const { price } = priceForKm(km, s.farePerKm);
   const { rows } = await pool.query(
-    `INSERT INTO rides (ride_date, passenger_name, passenger_phone, origin_label, origin_lat, origin_lng,
+    `INSERT INTO rides (ride_date, passenger_name, passenger_phone, passenger_photo, origin_label, origin_lat, origin_lng,
        dest_label, dest_lat, dest_lng, distance_km, price, fare_per_km, payment_method)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
-    [nowInTZ().date, name, phone, origin.label, origin.lat, origin.lng,
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+    [nowInTZ().date, name, phone, photo, origin.label, origin.lat, origin.lng,
      dest.label, dest.lat, dest.lng, Math.round(km * 100) / 100, price, s.farePerKm, payment]
   );
   res.status(201).json(ridePublic(rows[0]));
@@ -527,7 +567,13 @@ app.get('/api/driver/rides', requireOwner, asyncHandler(async (req, res) => {
   const list = s.driverStatus === 'livre'
     ? rows
     : rows.filter((r) => r.status !== 'requested');
-  res.json(list.map(rideOut));
+  // A foto do passageiro só aparece DEPOIS que ele aceita a corrida:
+  // na oferta (aguardando) ela não vai no payload.
+  res.json(list.map((r) => {
+    const o = rideOut(r);
+    if (o.status === 'requested') o.photo = null;
+    return o;
+  }));
 }));
 
 /** Aceitar a corrida. */
