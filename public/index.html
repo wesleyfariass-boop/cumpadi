@@ -113,5 +113,10 @@
   <a href="/" class="ativo">🚕 Passageiro</a>
 </nav>
 <script src="/client.js"></script>
+<script>
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(function () {});
+  }
+</script>
 </body>
 </html>
