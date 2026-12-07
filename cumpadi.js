@@ -302,6 +302,13 @@ async function initDbReal() {
       started_at TIMESTAMPTZ,
       finished_at TIMESTAMPTZ
     );
+    CREATE TABLE IF NOT EXISTS passengers (
+      phone TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      photo TEXT,
+      address TEXT,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
   } catch (err) {
     // 42710 duplicate_object, 42P07 duplicate_table, 23505 unique_violation
@@ -417,11 +424,51 @@ function ridePublic(r) {
   };
 }
 
+/* Pré-cadastro do passageiro: lembra nome, foto de perfil e
+ * endereço por WhatsApp, pra restaurar o cadastro num aparelho novo.
+ * O telefone é a chave — não há login nem senha de passageiro. A
+ * foto e o endereço só são atualizados quando a corrida traz um
+ * novo; sem foto/endereço novo, o cadastro antigo é mantido. Feito
+ * com SELECT + INSERT/UPDATE (em vez de ON CONFLICT) porque a
+ * pg-mem dos testes não aceita ON CONFLICT com COALESCE na tabela. */
+async function upsertPassenger({ name, phone, photo, address }) {
+  const { rows } = await pool.query('SELECT * FROM passengers WHERE phone = $1', [phone]);
+  if (!rows.length) {
+    await pool.query(
+      'INSERT INTO passengers (phone, name, photo, address, updated_at) VALUES ($1, $2, $3, $4, NOW())',
+      [phone, name, photo || null, address || null]
+    );
+    return;
+  }
+  await pool.query(
+    `UPDATE passengers SET name = $2,
+       photo = COALESCE($3, photo),
+       address = COALESCE($4, address),
+       updated_at = NOW() WHERE phone = $1`,
+    [phone, name, photo || null, address || null]
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* Rotas públicas                                                      */
 /* ------------------------------------------------------------------ */
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
+
+/** Restaura o pré-cadastro do passageiro pelo WhatsApp (pra um
+ *  aparelho novo). Devolve só o cadastro daquele número. */
+app.get('/api/public/profile', asyncHandler(async (req, res) => {
+  const phone = String(req.query.phone || '').replace(/\D/g, '');
+  if (phone.length < 10) return res.status(400).json({ error: 'Informe um WhatsApp válido.' });
+  const { rows } = await pool.query('SELECT * FROM passengers WHERE phone = $1', [phone]);
+  if (!rows.length) return res.status(404).json({ error: 'Cadastro não encontrado.' });
+  res.json({
+    name: rows[0].name,
+    phone: rows[0].phone,
+    photo: rows[0].photo || null,
+    address: rows[0].address || null,
+  });
+}));
 
 app.get('/api/public/fare', asyncHandler(async (req, res) => {
   const s = await getSettings();
@@ -478,6 +525,11 @@ app.post('/api/rides', asyncHandler(async (req, res) => {
   const km = haversineKm(origin, dest);
   if (km < 0.05) return res.status(400).json({ error: 'Origem e destino são o mesmo lugar.' });
   const { price } = priceForKm(km, s.farePerKm);
+  // Endereço do pré-cadastro: o que ele digitou como origem, ou o
+  // endereço já salvo que o navegador mandou junto (quando usou GPS).
+  const typedAddress = (b.origin && typeof b.origin.text === 'string') ? b.origin.text.trim() : '';
+  const savedAddress = typeof b.address === 'string' ? b.address.trim().slice(0, 200) : '';
+  const address = typedAddress || savedAddress || null;
   const { rows } = await pool.query(
     `INSERT INTO rides (ride_date, passenger_name, passenger_phone, passenger_photo, origin_label, origin_lat, origin_lng,
        dest_label, dest_lat, dest_lng, distance_km, price, fare_per_km, payment_method)
@@ -485,6 +537,14 @@ app.post('/api/rides', asyncHandler(async (req, res) => {
     [nowInTZ().date, name, phone, photo, origin.label, origin.lat, origin.lng,
      dest.label, dest.lat, dest.lng, Math.round(km * 100) / 100, price, s.farePerKm, payment]
   );
+  // Atualiza o pré-cadastro com os dados desta corrida. Se falhar, a
+  // corrida continua valendo — o cadastro é só um atalho.
+  try {
+    await upsertPassenger({ name, phone, photo, address });
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.error('pré-cadastro não salvo:', e.message);
+  }
   res.status(201).json(ridePublic(rows[0]));
 }));
 
