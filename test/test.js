@@ -119,7 +119,7 @@ async function main() {
   ok(stLivre2.body.status === 'livre', 'finalizar volta pra Livre sozinho');
   ok(fim.body.paymentStatus === 'pending', 'ao finalizar, pagamento continua pendente (não é dado como pago)');
 
-  console.log('== pagamento só no fim (Pix com QR) ==');
+  console.log('== pagamento só no fim (Pix: copia-e-cola pro passageiro, QR só pro motorista) ==');
   // Sem chave Pix cadastrada, não há QR — cadastra a chave no ADM.
   await j('/api/admin/settings', { method: 'PUT', headers: auth, body: JSON.stringify({ pixKey: '82991116249' }) });
   const track = await j(`/api/rides/${rideId}`);
@@ -128,11 +128,24 @@ async function main() {
   ok(track.body.payment.status === 'pending', 'pagamento pendente até o motorista confirmar');
   ok(typeof track.body.payment.pixPayload === 'string' && track.body.payment.pixPayload.startsWith('000201'), 'copia-e-cola Pix gerado');
   ok(/^00020126/.test(track.body.payment.pixPayload), 'payload Pix no formato BR Code');
-  ok(typeof track.body.payment.qr === 'string' && track.body.payment.qr.startsWith('data:image/png'), 'QR Code Pix gerado');
+  // A imagem do QR fica SÓ no painel do motorista: o passageiro
+  // continua com o copia-e-cola, mas não recebe QR nem chave em texto.
+  ok(!track.body.payment.qr, 'passageiro NÃO recebe a imagem do QR Code Pix');
+  ok(!track.body.payment.pixKey, 'passageiro NÃO recebe a chave Pix em texto');
+  // O motorista também vê a corrida finalizada de hoje, com o mesmo QR,
+  // pra mostrar ao cliente pagar no fim da corrida.
+  const listaMotorista = await j('/api/driver/rides', { headers: auth });
+  const fimMotorista = listaMotorista.body.find((r) => r.id === rideId);
+  ok(fimMotorista && fimMotorista.status === 'finished', 'motorista vê a corrida finalizada de hoje na lista');
+  ok(fimMotorista && fimMotorista.payment && fimMotorista.payment.method === 'pix', 'motorista vê o pagamento Pix da corrida finalizada');
+  ok(fimMotorista && typeof fimMotorista.payment.qr === 'string' && fimMotorista.payment.qr.startsWith('data:image/png'), 'motorista vê o QR Code Pix da corrida finalizada');
+  ok(fimMotorista && fimMotorista.payment.pixPayload === track.body.payment.pixPayload, 'QR do motorista é o mesmo QR do passageiro');
   const pago = await post(`/api/driver/rides/${rideId}/paid`, {}, auth);
   ok(pago.body.paymentStatus === 'paid', 'motorista confirma "Pagamento recebido"');
   const track2 = await j(`/api/rides/${rideId}`);
   ok(track2.body.payment.status === 'paid', 'passageiro vê pagamento confirmado');
+  const listaAposPago = await j('/api/driver/rides', { headers: auth });
+  ok(!listaAposPago.body.some((r) => r.id === rideId), 'depois de confirmar, a corrida paga some da lista a receber');
 
   console.log('== pagar antes do fim é rejeitado ==');
   const ride2 = await post('/api/rides', {
@@ -172,11 +185,14 @@ async function main() {
   await post(`/api/driver/rides/${ride3Id}/finish`, {}, auth);
   const listaLivre3 = await j('/api/driver/rides', { headers: auth });
   ok(listaLivre3.body.some((r) => r.id === rideTmp.body.id && r.status === 'requested'), 'voltou pra Livre: corrida aguardando aparece');
+  const fimMotorista3 = listaLivre3.body.find((r) => r.id === ride3Id);
+  ok(fimMotorista3 && fimMotorista3.payment && fimMotorista3.payment.method === 'dinheiro', 'motorista vê o pagamento em dinheiro da corrida finalizada');
+  ok(fimMotorista3 && !fimMotorista3.payment.qr, 'dinheiro não gera QR no painel do motorista');
   const cancTmp = await post(`/api/rides/${rideTmp.body.id}/cancel`, {});
   ok(cancTmp.body.ok === true, 'corrida temporária cancelada');
   const track4 = await j(`/api/rides/${ride3Id}`);
   ok(track4.body.payment.method === 'dinheiro' && track4.body.payment.status === 'pending', 'dinheiro: valor final aparece, pendente');
-  ok(!track4.body.payment.qr, 'dinheiro não gera QR de Pix');
+  ok(!track4.body.payment.qr && !track4.body.payment.pixPayload, 'dinheiro não gera QR nem copia-e-cola de Pix');
 
   console.log('== tarifa muda o preço das próximas corridas ==');
   await j('/api/admin/settings', { method: 'PUT', headers: auth, body: JSON.stringify({ farePerKm: 3 }) });
@@ -510,6 +526,78 @@ async function main() {
   ok(ptsSemNovo.body.length === DEFAULT_POINTS.length, 'lista pública volta ao tamanho inicial');
   const delDeNovo = await j(`/api/admin/points/${addPonto.body.id}`, { method: 'DELETE', headers: auth });
   ok(delDeNovo.status === 404, 'tirar ponto que não existe dá 404');
+
+  console.log('== endereços: pontos com coordenada e variações do Nominatim ==');
+  // Todo ponto da lista inicial tem lat/lng válida na região de
+  // Coruripe/Pindorama — nenhum depende do Nominatim achar o nome.
+  const pts2 = await j('/api/public/points');
+  ok(pts2.body.every((p) => typeof p.lat === 'number' && typeof p.lng === 'number' && p.lat > -10.5 && p.lat < -9.5 && p.lng > -36.6 && p.lng < -35.8),
+    'todo ponto inicial tem coordenada válida na região de Coruripe');
+  ok(DEFAULT_POINTS.every((p) => typeof p.lat === 'number' && typeof p.lng === 'number'),
+    'todo DEFAULT_POINT tem lat/lng no código');
+
+  // Ponto por id funciona SEM o Nominatim: o mock faz qualquer
+  // chamada ao Nominatim explodir, e a estimativa mesmo assim
+  // volta 200 — prova que a coordenada salva é usada.
+  const fetchOrig2 = global.fetch;
+  global.fetch = async (url, opts) => {
+    if (String(url).includes('nominatim.openstreetmap.org')) throw new Error('Nominatim não pode ser chamado aqui');
+    return fetchOrig2(url, opts);
+  };
+  const castro = pts2.body.find((p) => p.name === 'Praça Dr. Castro Azevedo');
+  const mercado = pts2.body.find((p) => p.name === 'Mercado Público de Coruripe');
+  const estPontoId = await post('/api/public/estimate', {
+    origin: { pointId: castro.id, text: castro.address, label: castro.name },
+    destination: { pointId: mercado.id, text: mercado.address, label: mercado.name },
+  });
+  ok(estPontoId.status === 200, 'estimativa Praça Dr. Castro Azevedo → Mercado Público por id funciona sem Nominatim');
+  const kmEsperado = haversineKm({ lat: castro.lat, lng: castro.lng }, { lat: mercado.lat, lng: mercado.lng });
+  ok(Math.abs(estPontoId.body.km - Math.round(kmEsperado * 100) / 100) < 0.01, 'preço do ponto por id usa as coordenadas salvas');
+  ok(estPontoId.body.destination.label === 'Mercado Público de Coruripe', 'destino por id mostra o nome do ponto');
+  // O mapa do motorista usa essas coordenadas: origem e destino
+  // voltam com lat/lng válidos (o link do Google Maps é montado
+  // com eles em motorista.js).
+  ok(typeof estPontoId.body.origin.lat === 'number' && typeof estPontoId.body.destination.lat === 'number',
+    'estimativa devolve lat/lng de origem e destino (abre no mapa)');
+  // id de ponto desconhecido cai para o texto (compatibilidade).
+  const estIdRuim = await post('/api/public/estimate', {
+    origin: origem, destination: { pointId: 'padrao-9999', text: 'Rua X, 1, Coruripe, AL' },
+  });
+  ok(estIdRuim.status === 400, 'pointId desconhecido sem Nominatim não inventa coordenada (400)');
+  global.fetch = fetchOrig2;
+
+  // Variações do geocode: a 1ª busca volta vazia e a 2ª acerta —
+  // o endereço digitado resolve mesmo assim (e sem duplicar o
+  // ", Coruripe, AL" que já estava no texto).
+  const fetchOrig3 = global.fetch;
+  let chamadasNom = 0;
+  global.fetch = async (url, opts) => {
+    if (String(url).includes('nominatim.openstreetmap.org')) {
+      chamadasNom++;
+      if (chamadasNom === 1) return { ok: true, json: async () => [] };
+      return { ok: true, json: async () => [{ lat: '-10.1273270', lon: '-36.1743937', display_name: 'Rua Lindolfo Simões, Coruripe, AL' }] };
+    }
+    return fetchOrig3(url, opts);
+  };
+  const estVar = await post('/api/public/estimate', {
+    origin: origem, destination: { text: 'Rua Lindolfo Simões, 61, Centro, Coruripe - AL' },
+  });
+  ok(estVar.status === 200 && chamadasNom >= 2, 'endereço digitado resolve na 2ª variação do Nominatim');
+  ok(Math.abs(estVar.body.destination.lat - (-10.1273270)) < 0.001, 'destino digitado ganha a coordenada da rua');
+  global.fetch = fetchOrig3;
+
+  // Endereço que não existe em nenhuma variação continua dando
+  // 400 com a mensagem conhecida, sem quebrar a rota.
+  const fetchOrig4 = global.fetch;
+  global.fetch = async (url, opts) => {
+    if (String(url).includes('nominatim.openstreetmap.org')) return { ok: true, json: async () => [] };
+    return fetchOrig4(url, opts);
+  };
+  const estNada = await post('/api/public/estimate', {
+    origin: origem, destination: { text: 'Rua Que Não Existe Xyz, 999, Coruripe, AL' },
+  });
+  ok(estNada.status === 400 && /Não achei esse endereço/.test(estNada.body.error || ''), 'endereço inexistente continua dando 400 com a mensagem certa');
+  global.fetch = fetchOrig4;
 
   server.close();
   console.log(`\n${pass} passaram, ${fail} falharam`);

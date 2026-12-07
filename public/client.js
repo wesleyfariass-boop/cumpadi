@@ -46,12 +46,16 @@ function msg(html, ok) {
 
 function pontoOrigem() {
   if (minhaLocal) return { lat: minhaLocal.lat, lng: minhaLocal.lng, label: 'Minha localização' };
-  if (pontoOrigemSel) return { text: pontoOrigemSel.address, label: pontoOrigemSel.name };
+  // Manda o id do ponto junto: o servidor usa a coordenada salva
+  // do ponto (sem depender do Nominatim achar o nome) e só usa o
+  // texto como reserva se o id for desconhecido. O texto continua
+  // indo junto pra compatibilidade com o formato antigo.
+  if (pontoOrigemSel) return { pointId: pontoOrigemSel.id, text: pontoOrigemSel.address, label: pontoOrigemSel.name };
   return { text: $('#origem').value.trim() };
 }
 
 function pontoDestino() {
-  if (pontoDestinoSel) return { text: pontoDestinoSel.address, label: pontoDestinoSel.name };
+  if (pontoDestinoSel) return { pointId: pontoDestinoSel.id, text: pontoDestinoSel.address, label: pontoDestinoSel.name };
   return { text: $('#destino').value.trim() };
 }
 
@@ -515,21 +519,21 @@ async function acompanhar() {
     chatWaitUntil = r.waitUntil || null;
     if (chatAberto) carregarChat();
     tickEspera();
-    // Pagamento só no fim da corrida: mostra o valor final com o Pix
-    // (QR Code + copia-e-cola) ou o valor em dinheiro.
+    // Pagamento só no fim da corrida: mostra o valor final com o
+    // copia-e-cola Pix ou o valor em dinheiro. A imagem do QR Code
+    // fica SÓ no painel do motorista — aqui o passageiro paga pelo
+    // copia-e-cola, sem a imagem do QR e sem a chave em texto.
     const pag = $('#acPix');
     if (r.status === 'finished' && r.payment) {
       pag.classList.remove('hidden');
       if (r.payment.status === 'paid') {
         pag.innerHTML = `<div class="ok">✓ Pagamento confirmado. Obrigado!</div>`;
-      } else if (r.payment.method === 'pix' && r.payment.qr) {
+      } else if (r.payment.method === 'pix' && r.payment.pixPayload) {
         pag.innerHTML = `<div class="card" style="text-align:center">
           <b>Pague ${BRL(r.payment.amount)} no Pix</b><br>
-          <img src="${r.payment.qr}" alt="QR Code Pix" style="width:200px;height:200px;margin:8px 0">
           <p class="muted">Ou copie o código Pix:</p>
           <input id="pixCopia" readonly value="${r.payment.pixPayload}" style="font-size:11px">
-          <button class="btn verde pequeno" id="btnCopiarPix">Copiar código Pix</button>
-          <p class="muted">Chave Pix: ${r.payment.pixKey}</p></div>`;
+          <button class="btn verde pequeno" id="btnCopiarPix">Copiar código Pix</button></div>`;
         const btn = document.getElementById('btnCopiarPix');
         if (btn) btn.onclick = () => {
           const inp = document.getElementById('pixCopia');

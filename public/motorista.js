@@ -108,6 +108,34 @@ function cardCorrida(r, nova) {
   return div;
 }
 
+/* Corrida finalizada de hoje ("A receber"): valor, e quando for Pix
+ * o QR Code grande pra mostrar ao cliente pagar, com o copia-e-cola
+ * e a chave Pix — o mesmo padrão da tela do passageiro. Dinheiro só
+ * mostra o valor a receber. O botão "Pagamento recebido" continua. */
+function cardHoje(r) {
+  const pendente = r.paymentStatus === 'pending';
+  const pag = r.payment || {};
+  let cobranca = '';
+  if (pendente && r.paymentMethod === 'pix') {
+    if (pag.qr) {
+      cobranca = `<div style="text-align:center">
+        <p><b>Mostre o QR ao cliente para pagar ${BRL(pag.amount ?? r.price)}</b></p>
+        <img src="${pag.qr}" alt="QR Code Pix" style="width:220px;height:220px;margin:8px 0">
+        <p class="muted">Ou copie o código Pix:</p>
+        <input id="pixCopia-${r.id}" readonly value="${esc(pag.pixPayload)}" style="font-size:11px">
+        <button class="btn verde pequeno" data-copiar="${r.id}">Copiar código Pix</button>
+        <p class="muted">Chave Pix: ${esc(pag.pixKey)}</p></div>`;
+    } else {
+      cobranca = `<p class="muted">Pix sem chave cadastrada — cadastre a chave Pix no ADM para gerar o QR.</p>`;
+    }
+  } else if (pendente) {
+    cobranca = `<p class="valor">💰 Receber em dinheiro: ${BRL(r.price)}</p>`;
+  }
+  return `<div class="corrida"><p>#${r.id} — ${esc(r.passenger.name)} — <b>${BRL(r.price)}</b> (${r.paymentMethod === 'pix' ? 'Pix' : 'Dinheiro'}) — ${pendente ? '<b style="color:#d92323">A receber</b>' : '✓ Pago'}</p>
+    ${cobranca}
+    ${pendente ? `<button class="btn verde pequeno" data-pago="${r.id}">💰 Pagamento recebido</button>` : ''}</div>`;
+}
+
 async function carregar() {
   try {
     const rides = await api('/api/driver/rides');
@@ -140,14 +168,21 @@ async function carregar() {
     else limparChat();
 
     $('#listaHoje').innerHTML = hoje.length
-      ? hoje.map((r) => {
-          const pendente = r.paymentStatus === 'pending';
-          return `<div class="corrida"><p>#${r.id} — ${r.passenger.name} — <b>${BRL(r.price)}</b> (${r.paymentMethod === 'pix' ? 'Pix' : 'Dinheiro'}) — ${pendente ? '<b style="color:#d92323">A receber</b>' : '✓ Pago'}</p>
-          ${pendente ? `<button class="btn verde pequeno" data-pago="${r.id}">💰 Pagamento recebido</button>` : ''}</div>`;
-        }).join('')
+      ? hoje.map(cardHoje).join('')
       : '<p class="muted">Nenhuma corrida finalizada ainda hoje.</p>';
     document.querySelectorAll('[data-pago]').forEach((b) => {
       b.onclick = () => api(`/api/driver/rides/${b.dataset.pago}/paid`, { method: 'POST' }).then(carregar).catch((e) => alert(e.message));
+    });
+    // Copiar o código Pix (mesmo padrão da tela do passageiro).
+    document.querySelectorAll('[data-copiar]').forEach((b) => {
+      b.onclick = () => {
+        const inp = document.getElementById(`pixCopia-${b.dataset.copiar}`);
+        if (!inp) return;
+        inp.select();
+        if (navigator.clipboard) navigator.clipboard.writeText(inp.value);
+        else document.execCommand('copy');
+        b.textContent = 'Copiado!';
+      };
     });
   } catch (e) {
     if (String(e.message).includes('Não autorizado')) { sair(); }
