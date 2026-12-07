@@ -43,6 +43,9 @@ nav.baixo { position: fixed; left: 0; right: 0; bottom: 0; background: #fffdf8; 
 nav.baixo a { flex: 1; text-align: center; text-decoration: none; color: #6f6a5e; font-size: 12px; font-weight: 700; padding: 6px 0; }
 nav.baixo a.ativo { color: #d92323; }
 .hidden { display: none !important; }
+/* Foto do motorista na barra do ADM: redonda, ao lado do título. */
+.capa-topo { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.foto-motorista { width: 56px; height: 56px; object-fit: cover; border-radius: 50%; border: 2px solid #d92323; flex-shrink: 0; }
 /* Foto do passageiro: redonda e grande na tela do motorista (pra
  * reconhecer quem é), miniatura no ADM, prévia no pedido. */
 .foto-linha { display: flex; align-items: center; gap: 10px; }
