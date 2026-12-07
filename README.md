@@ -37,7 +37,7 @@ em Configurações > Nova senha (ou defina `ADMIN_PASSWORD` antes do deploy).
 ## Como subir no Railway (pelo celular)
 
 1. Crie um repositório no GitHub e suba todos os arquivos desta pasta
-   (o `README`, `server.js`, `package.json`, `railway.json`, `Dockerfile`
+   (o `README`, `cumpadi.js`, `package.json`, `railway.json`, `Dockerfile`
    e a pasta `public/`).
 2. No Railway, crie um projeto e adicione um Postgres.
 3. Crie um serviço a partir do repositório GitHub e, em Variables,
@@ -78,7 +78,11 @@ Rota gratuita quando o Railway não deixa criar projeto novo:
 > No plano Hobby da Vercel a função pode "dormir" sem uso e demorar
 > alguns segundos na primeira chamada depois de um tempo parado. O
 > Railway continua funcionando do mesmo jeito de antes — nada mudou
-> pra ele (`node server.js`, `railway.json` e `Dockerfile` intactos).
+> pra ele (`node cumpadi.js`, `railway.json` e `Dockerfile` intactos).
+>
+> Não renomeie `cumpadi.js` para `server.js`: a Vercel detecta sozinha
+> um `server.js` na raiz que importa o Express e o usa como entrada do
+> projeto, ignorando `api/` — e a página inicial caía em 500 por isso.
 
 ## Rodar local
 
