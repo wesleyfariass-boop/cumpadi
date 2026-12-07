@@ -8,6 +8,19 @@ let status = 'off'; // Livre | Em outra corrida | Off — o servidor é quem gua
 let recusadas = new Set(); // corridas recusadas nesta sessão (não tocam de novo)
 let beepTimer = null;
 let audioCtx = null;
+let chatRideId = null;   // corrida com o bate-papo aberto
+let chatRide = null;     // dados da corrida do bate-papo (nome, status, waitUntil)
+let chatAssinatura = ''; // última lista de mensagens pintada (pra não redesenhar à toa)
+
+/* Escapa texto do passageiro/motorista antes de jogar no HTML. */
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function fmtEspera(ms) {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
 
 async function api(path, opts) {
   const r = await fetch(path, {
@@ -121,6 +134,11 @@ async function carregar() {
     cb.innerHTML = '';
     ativas.forEach((r) => cb.appendChild(cardCorrida(r, false)));
 
+    // Bate-papo: só na corrida ativa (aceita). Some quando termina/cancela.
+    const ativa = ativas[0] || null;
+    if (ativa) mostrarChat(ativa);
+    else limparChat();
+
     $('#listaHoje').innerHTML = hoje.length
       ? hoje.map((r) => {
           const pendente = r.paymentStatus === 'pending';
@@ -133,6 +151,122 @@ async function carregar() {
     });
   } catch (e) {
     if (String(e.message).includes('Não autorizado')) { sair(); }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Bate-papo com o passageiro (só depois de aceitar a corrida)        */
+/*                                                                     */
+/* A caixa do bate-papo fica FORA da lista de corridas: o carregar()  */
+/* redesenha os cartões a cada 5 s, e se o bate-papo ficasse dentro   */
+/* dele o campo de texto sumiria no meio da digitação. Aqui só a      */
+/* lista de mensagens é atualizada (a cada 3 s), o campo fica.        */
+/* "Cheguei!" avisa o passageiro de uma vez e já marca a chegada —    */
+/* é daí que começam os 3 minutos de espera no local.                 */
+/* ------------------------------------------------------------------ */
+
+function mostrarChat(r) {
+  if (chatRideId !== r.id) {
+    chatRideId = r.id;
+    chatAssinatura = '';
+    $('#chatBox').innerHTML = `
+      <div class="card">
+        <h2>💬 Bate-papo — ${esc(r.passenger.name)}</h2>
+        <p id="esperaTxt" class="muted"></p>
+        <div id="chatMsgs" class="chat-msgs"><p class="muted">Nenhuma mensagem ainda.</p></div>
+        <div class="chat-linha">
+          <input id="chatInput" placeholder="Escreva uma mensagem..." autocomplete="off">
+          <button class="btn verde pequeno" id="btnChatEnviar">Enviar</button>
+        </div>
+        <button class="btn verde" id="btnCheguei">📍 Cheguei!</button>
+        <button class="btn vermelho hidden" id="btnCancelarEspera">✕ Cancelar por espera</button>
+      </div>`;
+    $('#btnChatEnviar').onclick = () => enviarMsg();
+    $('#chatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') enviarMsg(); });
+    $('#btnCheguei').onclick = chegouRapido;
+    $('#btnCancelarEspera').onclick = cancelarEspera;
+    carregarChat();
+  }
+  chatRide = r;
+  tickEspera();
+}
+
+function limparChat() {
+  if (chatRideId === null) return;
+  chatRideId = null;
+  chatRide = null;
+  chatAssinatura = '';
+  $('#chatBox').innerHTML = '';
+}
+
+async function carregarChat() {
+  if (!chatRideId) return;
+  try {
+    const msgs = await api(`/api/rides/${chatRideId}/messages`);
+    const assinatura = JSON.stringify(msgs);
+    if (assinatura === chatAssinatura) return;
+    chatAssinatura = assinatura;
+    const box = $('#chatMsgs');
+    if (!box) return;
+    box.innerHTML = msgs.length
+      ? msgs.map((m) => `<div class="chat-msg${m.sender === 'driver' ? ' eu' : ''}"><small>${m.sender === 'driver' ? 'Você' : esc(chatRide ? chatRide.passenger.name : 'Passageiro')}</small>${esc(m.text)}</div>`).join('')
+      : '<p class="muted">Nenhuma mensagem ainda.</p>';
+    box.scrollTop = box.scrollHeight;
+  } catch { /* some na próxima volta */ }
+}
+
+async function enviarMsg(texto) {
+  if (!chatRideId) return;
+  const inp = $('#chatInput');
+  const text = (texto !== undefined ? texto : (inp ? inp.value : '')).trim();
+  if (!text) return;
+  try {
+    await api(`/api/rides/${chatRideId}/messages`, { method: 'POST', body: JSON.stringify({ text }) });
+    if (inp) inp.value = '';
+    carregarChat();
+  } catch (e) { alert(e.message); }
+}
+
+/* "Cheguei!": manda o aviso no bate-papo e já marca a chegada no
+ * cliente — é daí que começam os 3 minutos de espera. Se a corrida
+ * já estiver em outro passo, só manda o aviso. */
+async function chegouRapido() {
+  if (!chatRideId) return;
+  try {
+    await api(`/api/driver/rides/${chatRideId}/arrived`, { method: 'POST' });
+  } catch { /* já chegou ou já saiu: só manda o aviso mesmo */ }
+  await enviarMsg('Cheguei!');
+  carregar();
+}
+
+/* Cancela por espera, só depois dos 3 minutos no local. */
+async function cancelarEspera() {
+  if (!chatRideId) return;
+  if (!confirm('Cancelar essa corrida por espera? O passageiro não apareceu nos 3 minutos.')) return;
+  try {
+    await api(`/api/driver/rides/${chatRideId}/cancel-wait`, { method: 'POST' });
+    carregar();
+  } catch (e) { alert(e.message); }
+}
+
+/* Contagem da espera (atualizada a cada segundo): só aparece depois
+ * de chegar no cliente; quando acaba, mostra o botão de cancelar. */
+function tickEspera() {
+  const txt = $('#esperaTxt');
+  const btn = $('#btnCancelarEspera');
+  if (!txt || !chatRide) return;
+  if (chatRide.status !== 'arrived' || !chatRide.waitUntil) {
+    txt.textContent = '';
+    if (btn) btn.classList.add('hidden');
+    return;
+  }
+  const falta = new Date(chatRide.waitUntil).getTime() - Date.now();
+  if (falta > 0) {
+    txt.textContent = `⏳ Tempo de espera: ${fmtEspera(falta)} (máximo 3 minutos)`;
+    if (btn) btn.classList.add('hidden');
+  } else {
+    txt.textContent = '⏰ Tempo de espera acabou — o passageiro não apareceu.';
+    if (btn) btn.classList.remove('hidden');
   }
 }
 
@@ -187,6 +321,8 @@ async function mostrarPainel() {
   pintarStatus();
   carregar();
   setInterval(carregar, 5000);
+  setInterval(carregarChat, 3000);
+  setInterval(tickEspera, 1000);
 }
 
 // Destrava o som no primeiro toque (o navegador só toca som depois de um toque).

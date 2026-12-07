@@ -83,6 +83,15 @@
     <p><b>De:</b> <span id="acOrigem"></span><br><b>Para:</b> <span id="acDestino"></span></p>
     <p class="valor" id="acPreco"></p>
     <p id="acMotorista" class="muted"></p>
+    <div id="chatBox" class="hidden">
+      <h3>💬 Bate-papo com o motorista</h3>
+      <p id="esperaTxt" class="muted"></p>
+      <div id="chatMsgs" class="chat-msgs"><p class="muted">Nenhuma mensagem ainda.</p></div>
+      <div class="chat-linha">
+        <input id="chatInput" placeholder="Escreva uma mensagem..." autocomplete="off">
+        <button class="btn verde pequeno" id="btnChatEnviar" type="button">Enviar</button>
+      </div>
+    </div>
     <p id="acPix" class="hidden"></p>
     <button class="btn branco" id="btnCancelar">Cancelar corrida</button>
     <button class="btn vermelho hidden" id="btnNova">Pedir outra corrida</button>

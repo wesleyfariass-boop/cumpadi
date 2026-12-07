@@ -59,3 +59,11 @@ nav.baixo a.ativo { color: #d92323; }
 .muted { color: #6f6a5e; font-size: 14px; }
 .alerta { border: 2px solid #d92323; background: #fff; border-radius: 14px; padding: 14px; margin-bottom: 12px; animation: pisca 1s infinite alternate; }
 @keyframes pisca { from { box-shadow: 0 0 0 0 rgba(217,35,35,.0); } to { box-shadow: 0 0 0 6px rgba(217,35,35,.25); } }
+/* Bate-papo da corrida: lista de mensagens com rolagem e linha de envio. */
+.chat-msgs { max-height: 220px; overflow-y: auto; margin: 8px 0; }
+.chat-msg { margin: 6px 0; padding: 8px 10px; border-radius: 10px; background: #efe9dd; font-size: 14px; }
+.chat-msg.eu { background: #e6f7ee; text-align: right; }
+.chat-msg small { display: block; font-size: 11px; font-weight: 800; color: #6f6a5e; margin-bottom: 2px; }
+.chat-linha { display: flex; gap: 8px; align-items: center; }
+.chat-linha input { flex: 1; }
+.chat-linha .btn { width: auto; margin-top: 0; }

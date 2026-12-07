@@ -10,7 +10,23 @@ let perfilAtual = null;     // pré-cadastro salvo: {nome, fone, foto, endereco}
 let perfilConta = null;     // perfil da CONTA logada (vem do servidor)
 let contaToken = localStorage.getItem('cumpadi-conta-token') || null;
 let corridaId = localStorage.getItem('cumpadi-corrida') || null;
+let corridaFone = localStorage.getItem('cumpadi-corrida-fone') || null;
 let timer = null;
+let chatTimer = null;   // atualiza as mensagens do bate-papo
+let esperaTimer = null; // atualiza a contagem da espera (1 s)
+let chatWaitUntil = null; // fim da espera de 3 min, quando o motorista chega
+let chatStatus = null;    // status da corrida no último acompanhamento
+let chatAssinatura = '';  // última lista de mensagens pintada
+
+/* Escapa texto do motorista antes de jogar no HTML. */
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function fmtEspera(ms) {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
 
 async function api(path, opts) {
   const headers = { 'Content-Type': 'application/json' };
@@ -351,13 +367,30 @@ $('#btnPedir').onclick = async () => {
     });
     corridaId = r.id;
     localStorage.setItem('cumpadi-corrida', String(r.id));
+    // O WhatsApp do pedido é a identidade do convidado no bate-papo.
+    corridaFone = fone;
+    localStorage.setItem('cumpadi-corrida-fone', fone);
     // Pré-cadastro: só salva quando ele marcou a caixa.
     if ($('#salvarDados').checked) salvarPerfil();
     $('#formCard').classList.add('hidden');
     $('#acompCard').classList.remove('hidden');
     acompanhar();
+    iniciarPolling();
   } catch (e) { msg(e.message); }
 };
+
+/* Liga a atualização do acompanhamento (5 s), do bate-papo (3 s)
+ * e da contagem da espera (1 s). Vale tanto pra quem acabou de
+ * pedir a corrida quanto pra quem abriu a página com uma corrida
+ * em andamento — sem duplicar os intervalos. */
+function iniciarPolling() {
+  if (timer) clearInterval(timer);
+  if (chatTimer) clearInterval(chatTimer);
+  if (esperaTimer) clearInterval(esperaTimer);
+  timer = setInterval(acompanhar, 5000);
+  chatTimer = setInterval(carregarChat, 3000);
+  esperaTimer = setInterval(tickEspera, 1000);
+}
 
 const TEXTO = {
   requested: 'Procurando o motorista… ele já foi avisado. Aguarde.',
@@ -387,8 +420,19 @@ async function acompanhar() {
     $('#acDestino').textContent = r.destination.label;
     $('#acPreco').textContent = `${BRL(r.price)} · ${r.paymentMethod === 'pix' ? 'Pix' : 'Dinheiro'}`;
     $('#statusTexto').textContent = TEXTO[r.status] || '';
+    if (r.status === 'cancelled' && r.cancelReason === 'espera') {
+      $('#statusTexto').textContent = 'O motorista esperou 3 minutos e cancelou a corrida. Peça outra quando estiver pronto.';
+    }
     pintarEtapas(r.status);
     $('#acMotorista').textContent = r.driver && r.driver.name ? `Motorista: ${r.driver.name}${r.driver.vehicle ? ' · ' + r.driver.vehicle : ''}` : '';
+    // Bate-papo: só abre depois que o motorista aceita. Some quando
+    // a corrida termina ou é cancelada.
+    const chatAberto = ['accepted', 'arrived', 'on_trip'].includes(r.status);
+    $('#chatBox').classList.toggle('hidden', !chatAberto);
+    chatStatus = r.status;
+    chatWaitUntil = r.waitUntil || null;
+    if (chatAberto) carregarChat();
+    tickEspera();
     // Pagamento só no fim da corrida: mostra o valor final com o Pix
     // (QR Code + copia-e-cola) ou o valor em dinheiro.
     const pag = $('#acPix');
@@ -424,10 +468,74 @@ async function acompanhar() {
     const fim = ['finished', 'cancelled'].includes(r.status);
     $('#btnCancelar').classList.toggle('hidden', r.status !== 'requested');
     $('#btnNova').classList.toggle('hidden', !fim);
-    if (fim) { clearInterval(timer); timer = null; }
+    if (fim) {
+      clearInterval(timer); timer = null;
+      clearInterval(chatTimer); chatTimer = null;
+      clearInterval(esperaTimer); esperaTimer = null;
+    }
   } catch (e) {
     $('#statusTexto').textContent = 'Não achei sua corrida. Peça outra.';
     clearInterval(timer); timer = null;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Bate-papo com o motorista (só depois que ele aceita a corrida)     */
+/*                                                                     */
+/* Quem tem conta usa o próprio token; quem pediu como convidado      */
+/* usa o WhatsApp do pedido (a identidade do convidado). A lista de   */
+/* mensagens é atualizada a cada 3 s; a contagem da espera, a cada    */
+/* segundo. Quando o motorista chega, ele tem no máximo 3 minutos    */
+/* de espera — o passageiro vê a contagem e quando ela acaba.         */
+/* ------------------------------------------------------------------ */
+
+async function carregarChat() {
+  if (!corridaId) return;
+  const box = $('#chatMsgs');
+  if (!box || $('#chatBox').classList.contains('hidden')) return;
+  try {
+    const q = contaToken ? '' : `?phone=${encodeURIComponent(corridaFone || '')}`;
+    const msgs = await api(`/api/rides/${corridaId}/messages${q}`);
+    const assinatura = JSON.stringify(msgs);
+    if (assinatura === chatAssinatura) return;
+    chatAssinatura = assinatura;
+    box.innerHTML = msgs.length
+      ? msgs.map((m) => `<div class="chat-msg${m.sender === 'passenger' ? ' eu' : ''}"><small>${m.sender === 'passenger' ? 'Você' : 'Motorista'}</small>${esc(m.text)}</div>`).join('')
+      : '<p class="muted">Nenhuma mensagem ainda.</p>';
+    box.scrollTop = box.scrollHeight;
+  } catch { /* some na próxima volta */ }
+}
+
+async function enviarMsgChat() {
+  if (!corridaId) return;
+  const inp = $('#chatInput');
+  const text = inp ? inp.value.trim() : '';
+  if (!text) return;
+  try {
+    const body = { text };
+    if (!contaToken && corridaFone) body.phone = corridaFone;
+    await api(`/api/rides/${corridaId}/messages`, { method: 'POST', body: JSON.stringify(body) });
+    if (inp) inp.value = '';
+    carregarChat();
+  } catch (e) { alert(e.message); }
+}
+
+$('#btnChatEnviar').onclick = enviarMsgChat;
+$('#chatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') enviarMsgChat(); });
+
+/* Contagem da espera de 3 minutos (só quando o motorista chegou). */
+function tickEspera() {
+  const txt = $('#esperaTxt');
+  if (!txt || $('#chatBox').classList.contains('hidden')) return;
+  if (chatStatus !== 'arrived' || !chatWaitUntil) {
+    txt.textContent = '';
+    return;
+  }
+  const falta = new Date(chatWaitUntil).getTime() - Date.now();
+  if (falta > 0) {
+    txt.textContent = `O motorista chegou — tempo de espera: ${fmtEspera(falta)}`;
+  } else {
+    txt.textContent = 'O tempo de espera acabou.';
   }
 }
 
@@ -471,6 +579,6 @@ $('#btnNova').onclick = () => {
     $('#formCard').classList.add('hidden');
     $('#acompCard').classList.remove('hidden');
     acompanhar();
-    timer = setInterval(acompanhar, 5000);
+    iniciarPolling();
   }
 })();
