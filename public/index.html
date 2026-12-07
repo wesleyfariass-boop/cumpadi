@@ -17,6 +17,7 @@
     <h1>CUMPADI <span>• Corridas</span></h1>
   </div>
   <p>Corrida de passageiro na cidade — R$ 2,00 por km</p>
+  <button class="btn verde hidden" id="btnInstalar" type="button">📲 Instalar aplicativo na tela inicial</button>
 </header>
 <main>
   <div class="card" id="formCard">
@@ -116,6 +117,23 @@
 <script>
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(function () {});
+  }
+  var instalarEvt = null;
+  var btnInstalar = document.getElementById('btnInstalar');
+  window.addEventListener('beforeinstallprompt', function (e) {
+    e.preventDefault();
+    instalarEvt = e;
+    if (btnInstalar) btnInstalar.classList.remove('hidden');
+  });
+  if (btnInstalar) {
+    btnInstalar.addEventListener('click', function () {
+      if (!instalarEvt) return;
+      instalarEvt.prompt();
+      instalarEvt.userChoice.then(function () {
+        instalarEvt = null;
+        btnInstalar.classList.add('hidden');
+      });
+    });
   }
 </script>
 </body>
