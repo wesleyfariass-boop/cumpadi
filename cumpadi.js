@@ -342,6 +342,13 @@ async function initDbReal() {
       password_hash TEXT,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    CREATE TABLE IF NOT EXISTS ride_messages (
+      id SERIAL PRIMARY KEY,
+      ride_id INTEGER NOT NULL,
+      sender TEXT NOT NULL,
+      text TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
   } catch (err) {
     // 42710 duplicate_object, 42P07 duplicate_table, 23505 unique_violation
@@ -364,6 +371,15 @@ async function initDbReal() {
   // lançamento): mesma tolerância a coluna duplicada / corrida.
   try {
     await pool.query('ALTER TABLE passengers ADD COLUMN password_hash TEXT');
+  } catch (err) {
+    const code = err && err.code;
+    const msg = String((err && err.message) || '');
+    if (!['42701', '42710', '42P07', '23505'].includes(code) && !/already exists/i.test(msg)) throw err;
+  }
+  // Motivo do cancelamento (ex.: 'espera' quando ele cancela depois
+  // dos 3 minutos de espera no local): mesma tolerância.
+  try {
+    await pool.query('ALTER TABLE rides ADD COLUMN cancel_reason TEXT');
   } catch (err) {
     const code = err && err.code;
     const msg = String((err && err.message) || '');
@@ -415,6 +431,18 @@ async function getSettings() {
 
 const DRIVER_STATUSES = ['livre', 'em_corrida', 'off'];
 
+/* Bate-papo e espera: a conversa só abre depois que o motorista
+ * aceita a corrida; ao chegar no cliente, começa a espera máxima
+ * de 3 minutos — passou disso, ele pode cancelar por espera. */
+const CHAT_STATUSES = ['accepted', 'arrived', 'on_trip'];
+const MAX_MSG_CHARS = 500;
+const WAIT_MS = 3 * 60 * 1000;
+
+function waitUntilFor(arrivedAt) {
+  if (!arrivedAt) return null;
+  return new Date(new Date(arrivedAt).getTime() + WAIT_MS).toISOString();
+}
+
 /** Grava o status do motorista (Livre / Em outra corrida / Off). */
 async function setDriverStatus(status) {
   await pool.query(
@@ -447,6 +475,9 @@ function rideOut(r) {
     arrivedAt: r.arrived_at,
     startedAt: r.started_at,
     finishedAt: r.finished_at,
+    // Fim da espera de 3 minutos, contada da chegada no cliente.
+    waitUntil: waitUntilFor(r.arrived_at),
+    cancelReason: r.cancel_reason || null,
   };
 }
 
@@ -463,6 +494,9 @@ function ridePublic(r) {
     paymentStatus: o.paymentStatus,
     status: o.status,
     createdAt: o.createdAt,
+    arrivedAt: o.arrivedAt,
+    waitUntil: o.waitUntil,
+    cancelReason: o.cancelReason,
   };
 }
 
@@ -781,6 +815,77 @@ app.post('/api/rides/:id/cancel', asyncHandler(async (req, res) => {
 }));
 
 /* ------------------------------------------------------------------ */
+/* Bate-papo da corrida (motorista ↔ passageiro)                       */
+/*                                                                     */
+/* Só abre depois que o motorista aceita a corrida e fecha quando     */
+/* ela termina ou é cancelada. Quem pode falar/ler: o dono (token     */
+/* de motorista/ADM) como 'driver'; o passageiro como 'passenger'     */
+/* — com a própria conta (token com o telefone da corrida) ou, pra    */
+/* quem pediu como convidado, com o WhatsApp usado no pedido (a       */
+/* identidade do convidado). Um estranho, outra conta ou outro        */
+/* número não lê nem manda nada nessa corrida. Mensagem de 1 a 500    */
+/* letras; vazia ou longa demais é rejeitada.                          */
+/* ------------------------------------------------------------------ */
+
+/** Resolve quem está falando numa corrida: 'driver', 'passenger' ou null. */
+function resolveChatActor(req, ride) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+  const p = verifyToken(token);
+  if (p && p.role === 'owner') return { sender: 'driver' };
+  if (p && p.role === 'passenger' && p.phone) {
+    return p.phone === ride.passenger_phone ? { sender: 'passenger' } : null;
+  }
+  const phone = String((req.body && req.body.phone) || req.query.phone || '').replace(/\D/g, '');
+  if (phone && phone === ride.passenger_phone) return { sender: 'passenger' };
+  return null;
+}
+
+function messageOut(m) {
+  return { id: m.id, sender: m.sender, text: m.text, createdAt: m.created_at };
+}
+
+/** Ler as mensagens da corrida. */
+app.get('/api/rides/:id/messages', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM rides WHERE id = $1', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Corrida não encontrada.' });
+  if (!resolveChatActor(req, rows[0])) {
+    return res.status(403).json({ error: 'Esse bate-papo não é seu.' });
+  }
+  if (!CHAT_STATUSES.includes(rows[0].status)) {
+    return res.status(409).json({ error: 'O bate-papo só abre depois que o motorista aceita a corrida.' });
+  }
+  const msgs = await pool.query(
+    'SELECT id, sender, text, created_at FROM ride_messages WHERE ride_id = $1 ORDER BY id',
+    [req.params.id]
+  );
+  res.json(msgs.rows.map(messageOut));
+}));
+
+/** Enviar uma mensagem na corrida. */
+app.post('/api/rides/:id/messages', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM rides WHERE id = $1', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Corrida não encontrada.' });
+  const actor = resolveChatActor(req, rows[0]);
+  if (!actor) {
+    return res.status(403).json({ error: 'Esse bate-papo não é seu.' });
+  }
+  if (!CHAT_STATUSES.includes(rows[0].status)) {
+    return res.status(409).json({ error: 'O bate-papo só abre depois que o motorista aceita a corrida.' });
+  }
+  const text = String((req.body && req.body.text) || '').trim();
+  if (!text) return res.status(400).json({ error: 'Escreva uma mensagem.' });
+  if (text.length > MAX_MSG_CHARS) {
+    return res.status(400).json({ error: 'Mensagem muito longa (máximo 500 letras).' });
+  }
+  const ins = await pool.query(
+    'INSERT INTO ride_messages (ride_id, sender, text) VALUES ($1, $2, $3) RETURNING id, sender, text, created_at',
+    [req.params.id, actor.sender, text]
+  );
+  res.status(201).json(messageOut(ins.rows[0]));
+}));
+
+/* ------------------------------------------------------------------ */
 /* Login do dono (motorista + ADM usam a mesma senha)                   */
 /* ------------------------------------------------------------------ */
 
@@ -871,6 +976,28 @@ app.post('/api/driver/rides/:id/arrived', requireOwner, asyncHandler(async (req,
     "UPDATE rides SET status = 'arrived', arrived_at = NOW() WHERE id = $1 RETURNING *",
     [req.params.id]
   );
+  res.json(rideOut(upd.rows[0]));
+}));
+
+/** Cancelar por espera: depois de chegar no cliente, o passageiro
+ *  tem no máximo 3 minutos pra aparecer. Passou disso, o motorista
+ *  pode cancelar — a corrida vira 'cancelled' com o motivo 'espera'
+ *  e ele volta pra Livre sozinho, pronto pra próxima. */
+app.post('/api/driver/rides/:id/cancel-wait', requireOwner, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM rides WHERE id = $1', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Corrida não encontrada.' });
+  if (rows[0].status !== 'arrived') {
+    return res.status(409).json({ error: 'Só dá pra cancelar por espera depois de chegar no cliente.' });
+  }
+  const arrivedAt = rows[0].arrived_at ? new Date(rows[0].arrived_at).getTime() : 0;
+  if (!arrivedAt || Date.now() < arrivedAt + WAIT_MS) {
+    return res.status(409).json({ error: 'Ainda não passaram os 3 minutos de espera.' });
+  }
+  const upd = await pool.query(
+    "UPDATE rides SET status = 'cancelled', cancel_reason = 'espera' WHERE id = $1 RETURNING *",
+    [req.params.id]
+  );
+  await setDriverStatus('livre');
   res.json(rideOut(upd.rows[0]));
 }));
 
