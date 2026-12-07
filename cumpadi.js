@@ -228,7 +228,10 @@ async function resolvePoint(p) {
   if (typeof p.text === 'string' && p.text.trim()) {
     const g = await geocode(p.text);
     if (!g) throw new Error('endereco_nao_encontrado');
-    return { lat: g.lat, lng: g.lng, label: p.text.trim() };
+    // Quando o passageiro escolheu um ponto de referência, o rótulo
+    // da corrida é o nome do ponto (ex.: "Praça da Bíblia") e o
+    // endereço geocodificado é o endereço do ponto.
+    return { lat: g.lat, lng: g.lng, label: (typeof p.label === 'string' && p.label.trim()) || p.text.trim() };
   }
   throw new Error('endereco_invalido');
 }
@@ -253,6 +256,86 @@ function validatePhoto(photo) {
   const bytes = Math.ceil(m[2].length * 3 / 4);
   if (bytes > MAX_PHOTO_BYTES) throw new Error('foto_grande');
   return p;
+}
+
+/* ------------------------------------------------------------------ */
+/* Pontos de referência da cidade                                      */
+/*                                                                     */
+/* Muita gente não sabe a rua exata — então o passageiro pode         */
+/* escolher um lugar conhecido (praça, farmácia, mercado, padaria,    */
+/* escola...) em vez de digitar o endereço. Cada ponto tem nome e     */
+/* endereço pesquisável em Pindorama ou Coruripe - AL. A lista        */
+/* inicial é esta; o dono pode acrescentar e tirar pontos no ADM      */
+/* (os pontos dele ficam no banco e se juntam a esta lista).           */
+/* ------------------------------------------------------------------ */
+
+const DEFAULT_POINTS = [
+  // Pindorama
+  { name: 'Praça da Bíblia', address: 'Praça da Bíblia, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'praça' },
+  { name: 'Secretaria de Saúde', address: 'Secretaria de Saúde, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'saúde' },
+  { name: 'Igreja Nossa Senhora Assunta ao Céu — Praça da Matriz', address: 'Praça da Matriz, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'igreja' },
+  { name: 'UBS Delfiro Moreno', address: 'Avenida Camacari, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'saúde' },
+  { name: 'Igreja Peniel', address: 'Igreja Peniel, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'igreja' },
+  { name: 'Cooperativa Pindorama', address: 'Avenida Vereador Jorge Venâncio Rocha dos Santos, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'outro' },
+  { name: 'Avenida Flamengo', address: 'Avenida Flamengo, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'outro' },
+  { name: 'Farmácia Central da Pindorama', address: 'Farmácia Central da Pindorama, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'farmácia' },
+  { name: 'M W Farma', address: 'Rua Centro Comercial Domerindo Luiz de Franca, 64, Colônia de Pindorama, Coruripe - AL', area: 'Pindorama', type: 'farmácia' },
+  { name: 'FarmaLins Pindorama', address: 'Avenida Vereador Venâncio Rocha dos Santos, 362, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'farmácia' },
+  { name: 'Mercado Pindorama', address: 'Avenida Vereador Jorge Venâncio Rocha dos Santos, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'mercado' },
+  { name: 'Mercadinho Pindorama', address: 'Rua Getúlio Vargas, 82, Colônia Pindorama, Coruripe - AL', area: 'Pindorama', type: 'mercado' },
+  { name: 'Mercado Pais e Filhos', address: 'Rua do México, 42, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'mercado' },
+  { name: 'JES Supermercado', address: 'Rua Tamandaré, 74, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'mercado' },
+  { name: 'Mercadinho Samara', address: 'Rua Getúlio Vargas, 22, Colônia Pindorama, Coruripe - AL', area: 'Pindorama', type: 'mercado' },
+  { name: 'EMEB Profª Maria Rocha Santos Silva', address: 'EMEB Profª Maria Rocha Santos Silva, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'escola' },
+  { name: 'Creche Municipal Edelmo Raimundo de Azevedo Silva', address: 'Creche Municipal Edelmo Raimundo de Azevedo Silva, Pindorama, Coruripe - AL', area: 'Pindorama', type: 'escola' },
+  // Coruripe (centro)
+  { name: 'Praça Dr. Castro Azevedo', address: 'Praça Dr. Castro Azevedo, Centro, Coruripe - AL', area: 'Coruripe', type: 'praça' },
+  { name: 'Igreja Matriz Nossa Senhora da Imaculada Conceição', address: 'Igreja Matriz Nossa Senhora da Imaculada Conceição, Praça Dr. Castro Azevedo, Centro, Coruripe - AL', area: 'Coruripe', type: 'igreja' },
+  { name: 'Mercado Público de Coruripe', address: 'Mercado Público de Coruripe, Praça Dr. Castro Azevedo, Centro, Coruripe - AL', area: 'Coruripe', type: 'mercado' },
+  { name: 'Pontal de Coruripe', address: 'Pontal de Coruripe, Coruripe - AL', area: 'Coruripe', type: 'praia' },
+  { name: 'Praia da Lagoa do Pau', address: 'Praia da Lagoa do Pau, Coruripe - AL', area: 'Coruripe', type: 'praia' },
+  { name: 'Farmácia Permanente', address: 'Rua Lindolfo Simões, 61, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Farmácia Pague Menos', address: 'Rua Lindolfo Simões, 74, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'DroFarma', address: 'Rua Lindolfo Simões, 95, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Farmácia Maurício', address: 'Rua Lindolfo Simões, 95, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Farmácia do Baratinho', address: 'Rua Antônio Luiz dos Santos, 18, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Drogaria Perpétuo Socorro', address: 'Alameda João Herculano de Souza, 96, Tércio Wanderley, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Drogaria Top Farma', address: 'Avenida Luís Lima Beltrão, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Rimed Farma', address: 'Avenida Luís Lima Beltrão, 68, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Farmácia Central (SUS)', address: 'Rua das Vassouras, Centro, Coruripe - AL', area: 'Coruripe', type: 'farmácia' },
+  { name: 'Ponto Certo Supermercado', address: 'Rua do Campo, 132, Botafogo, Coruripe - AL', area: 'Coruripe', type: 'mercado' },
+  { name: 'Mercado Novo Horizonte', address: 'Rua Alameda Celso Amabilio, 338, Barro Preto 2, Coruripe - AL', area: 'Coruripe', type: 'mercado' },
+  { name: 'Supermercado Alfa', address: 'Rua Antônio Luiz dos Santos, 345, Coruripe - AL', area: 'Coruripe', type: 'mercado' },
+  { name: 'RJS Supermercado', address: 'Rua Manoel Adeildo da Silva Peroba, 11, Pontal de Coruripe, Coruripe - AL', area: 'Coruripe', type: 'mercado' },
+  { name: 'Andrade Padaria & Pizzaria', address: 'Avenida Floriano Peixoto, 330, Centro, Coruripe - AL', area: 'Coruripe', type: 'padaria' },
+  { name: 'Padaria Pop', address: 'Rua Dr. Manoel de Lima Castro, 347, Coruripe - AL', area: 'Coruripe', type: 'padaria' },
+  { name: 'Panificação Sabor Real', address: 'Rua do Futuro, 330, Centro, Coruripe - AL', area: 'Coruripe', type: 'padaria' },
+  { name: 'Padaria e Lanchonete Bom Gosto', address: 'Rua Cecília Araújo Lessa, 4, Quadra I, Coruripe - AL', area: 'Coruripe', type: 'padaria' },
+  { name: 'Padaria da Quitéria', address: 'Conjunto Habitacional Joaquim Beltrão Siqueira, 56, Coruripe - AL', area: 'Coruripe', type: 'padaria' },
+  { name: 'Escola Estadual Djalma Barros Siqueira', address: 'Rua Pernambuco Novo, Coruripe - AL', area: 'Coruripe', type: 'escola' },
+  { name: 'Escola Estadual Deputado João Beltrão', address: 'Escola Estadual Deputado João Beltrão, Coruripe - AL', area: 'Coruripe', type: 'escola' },
+  { name: 'Escola Municipal Liége Gama Rocha', address: 'Rua Lindolfo Simões, 431, Centro, Coruripe - AL', area: 'Coruripe', type: 'escola' },
+  { name: 'Escola Municipal Engenheiro Guttemberg Breda Neto', address: 'Rua das Vassouras, Coruripe - AL', area: 'Coruripe', type: 'escola' },
+  { name: 'Centro Educacional de Coruripe', address: 'Rua Pernambuco Novo, Coruripe - AL', area: 'Coruripe', type: 'escola' },
+  { name: 'Escola Tia Ana', address: 'Rua Dr. Isaías Aranda, 312, Coruripe - AL', area: 'Coruripe', type: 'escola' },
+  { name: 'Escola Técnica Irena Sendler', address: 'Avenida Anfrísio de Castro Lessa Santos, Coruripe - AL', area: 'Coruripe', type: 'escola' },
+  { name: 'EMEB Buarque José da Silva', address: 'Rua da Liberdade, 56, Coruripe - AL', area: 'Coruripe', type: 'escola' },
+];
+
+/** Lista completa de pontos: os da lista inicial + os que o dono
+ *  cadastrou no ADM (guardados no banco). Os do ADM vêm primeiro
+ *  dentro de cada área, e cada ponto carrega `padrao` (true = da
+ *  lista inicial, false = cadastrado pelo dono). */
+async function getPoints() {
+  const { rows } = await pool.query(
+    'SELECT id, name, address, area, type FROM reference_points ORDER BY area, name'
+  );
+  const custom = rows.map((r) => ({
+    id: `adm-${r.id}`, name: r.name, address: r.address,
+    area: r.area || 'Coruripe', type: r.type || 'outro', padrao: false,
+  }));
+  const padrao = DEFAULT_POINTS.map((p, i) => ({ id: `padrao-${i}`, ...p, padrao: true }));
+  return [...custom, ...padrao];
 }
 
 /* ------------------------------------------------------------------ */
@@ -347,6 +430,14 @@ async function initDbReal() {
       ride_id INTEGER NOT NULL,
       sender TEXT NOT NULL,
       text TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS reference_points (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      address TEXT NOT NULL,
+      area TEXT NOT NULL DEFAULT 'Coruripe',
+      type TEXT NOT NULL DEFAULT 'outro',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
@@ -699,6 +790,12 @@ app.put('/api/passenger/profile', requirePassenger, asyncHandler(async (req, res
 app.get('/api/public/fare', asyncHandler(async (req, res) => {
   const s = await getSettings();
   res.json({ appName: s.appName, farePerKm: s.farePerKm, driverName: s.driverName, vehicle: s.vehicle });
+}));
+
+/** Pontos de referência da cidade (lista inicial + os do ADM).
+ *  Público, sem login — é só a lista de lugares conhecidos. */
+app.get('/api/public/points', asyncHandler(async (req, res) => {
+  res.json(await getPoints());
 }));
 
 /** Estima distância e preço antes de pedir a corrida. */
@@ -1092,6 +1189,52 @@ app.get('/api/admin/rides', requireOwner, asyncHandler(async (req, res) => {
   res.json(rows.map(rideOut));
 }));
 
+/* ------------------------------------------------------------------ */
+/* Pontos de referência — o dono cadastra e tira pontos no ADM         */
+/*                                                                     */
+/* A lista inicial (DEFAULT_POINTS) não é apagável — só os pontos     */
+/* que ele mesmo cadastrou podem ser removidos. Os pontos dele        */
+/* entram na lista do passageiro junto com a lista inicial.           */
+/* ------------------------------------------------------------------ */
+
+const POINT_AREAS = ['Pindorama', 'Coruripe'];
+const POINT_TYPES = ['praça', 'saúde', 'igreja', 'farmácia', 'mercado', 'padaria', 'escola', 'praia', 'outro'];
+
+app.get('/api/admin/points', requireOwner, asyncHandler(async (req, res) => {
+  res.json(await getPoints());
+}));
+
+app.post('/api/admin/points', requireOwner, asyncHandler(async (req, res) => {
+  const b = req.body || {};
+  const name = typeof b.name === 'string' ? b.name.trim().slice(0, 100) : '';
+  const address = typeof b.address === 'string' ? b.address.trim().slice(0, 200) : '';
+  const area = POINT_AREAS.includes(b.area) ? b.area : 'Coruripe';
+  const type = POINT_TYPES.includes(b.type) ? b.type : 'outro';
+  if (!name || !address) {
+    return res.status(400).json({ error: 'Informe o nome do lugar e o endereço.' });
+  }
+  const { rows } = await pool.query(
+    'INSERT INTO reference_points (name, address, area, type) VALUES ($1, $2, $3, $4) RETURNING id, name, address, area, type',
+    [name, address, area, type]
+  );
+  const r = rows[0];
+  res.status(201).json({ id: `adm-${r.id}`, name: r.name, address: r.address, area: r.area, type: r.type, padrao: false });
+}));
+
+app.delete('/api/admin/points/:id', requireOwner, asyncHandler(async (req, res) => {
+  const id = String(req.params.id || '');
+  // Só os pontos do ADM podem ser removidos; os da lista inicial
+  // (id "padrao-N") ficam sempre.
+  if (!id.startsWith('adm-')) {
+    return res.status(400).json({ error: 'Esse ponto é da lista inicial e não pode ser removido.' });
+  }
+  const num = Number(id.slice(4));
+  if (!Number.isInteger(num)) return res.status(400).json({ error: 'Ponto inválido.' });
+  const { rowCount } = await pool.query('DELETE FROM reference_points WHERE id = $1', [num]);
+  if (!rowCount) return res.status(404).json({ error: 'Ponto não encontrado.' });
+  res.json({ ok: true });
+}));
+
 app.get('/api/admin/reports', requireOwner, asyncHandler(async (req, res) => {
   const date = req.query.date || nowInTZ().date;
   const { rows } = await pool.query(
@@ -1147,3 +1290,4 @@ module.exports.pool = pool;
 module.exports.initDb = initDb;
 module.exports.haversineKm = haversineKm;
 module.exports.priceForKm = priceForKm;
+module.exports.DEFAULT_POINTS = DEFAULT_POINTS;
