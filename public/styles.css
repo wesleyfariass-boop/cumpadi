@@ -43,6 +43,12 @@ nav.baixo { position: fixed; left: 0; right: 0; bottom: 0; background: #fffdf8; 
 nav.baixo a { flex: 1; text-align: center; text-decoration: none; color: #6f6a5e; font-size: 12px; font-weight: 700; padding: 6px 0; }
 nav.baixo a.ativo { color: #d92323; }
 .hidden { display: none !important; }
+/* Foto do passageiro: redonda e grande na tela do motorista (pra
+ * reconhecer quem é), miniatura no ADM, prévia no pedido. */
+.foto-linha { display: flex; align-items: center; gap: 10px; }
+.foto-passageiro { width: 64px; height: 64px; object-fit: cover; border-radius: 50%; border: 2px solid #d92323; flex-shrink: 0; }
+.foto-mini { width: 40px; height: 40px; object-fit: cover; border-radius: 8px; flex-shrink: 0; }
+.foto-preview { width: 96px; height: 96px; object-fit: cover; border-radius: 50%; border: 2px solid #2fbf71; display: block; margin: 8px 0 4px; }
 .btn.selecionado { outline: 3px solid #1c1a17; outline-offset: 2px; }
 .muted { color: #6f6a5e; font-size: 14px; }
 .alerta { border: 2px solid #d92323; background: #fff; border-radius: 14px; padding: 14px; margin-bottom: 12px; animation: pisca 1s infinite alternate; }

@@ -74,9 +74,12 @@ function cardCorrida(r, nova) {
     if (r.status === 'accepted') botoes = `<button class="btn verde" data-a="arrived">📍 Cheguei no cliente</button>`;
     if (r.status === 'arrived') botoes = `<button class="btn verde" data-a="start">🚕 Iniciar corrida</button>`;
     if (r.status === 'on_trip') botoes = `<button class="btn preto" data-a="finish">🏁 Finalizar corrida</button>`;
+    // Foto do passageiro (quando ele mandou): aparece só DEPOIS de
+    // aceitar, pra você reconhecer quem é na hora de buscar.
+    const foto = r.photo ? `<img src="${r.photo}" alt="Foto do passageiro" class="foto-passageiro">` : '';
     div.innerHTML = `
       <h3>Corrida #${r.id} · ${r.status === 'accepted' ? 'ACEITA' : r.status === 'arrived' ? 'NO LOCAL' : 'EM CORRIDA'}</h3>
-      <p><b>${r.passenger.name}</b> · <a href="tel:${r.passenger.phone}">${r.passenger.phone}</a></p>
+      <p class="foto-linha">${foto}<span><b>${r.passenger.name}</b> · <a href="tel:${r.passenger.phone}">${r.passenger.phone}</a></span></p>
       <p><b>De:</b> ${r.origin.label}<br><b>Para:</b> ${r.destination.label}</p>
       <p class="valor">${BRL(r.price)} · ${r.distanceKm} km · ${r.paymentMethod === 'pix' ? 'Pix' : 'Dinheiro'}</p>
       ${dinheiro}${pix}${rota}${botoes}`;

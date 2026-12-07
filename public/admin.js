@@ -37,8 +37,9 @@ async function carregar() {
       + (rel.amountToReceive > 0 ? ` · A receber: ${BRL(rel.amountToReceive)}` : '');
     $('#listaCorridas').innerHTML = rides.length ? rides.map((r) => {
       const [txt, cls] = STATUS[r.status] || [r.status, 'cinza'];
+      const foto = r.photo ? `<img src="${r.photo}" alt="Foto do passageiro" class="foto-mini">` : '';
       return `<div class="corrida"><h3>#${r.id} · ${r.passenger.name} <span class="pill ${cls}">${txt}</span></h3>
-        <p>${r.origin.label} → ${r.destination.label}</p>
+        <p class="foto-linha">${foto}<span>${r.origin.label} → ${r.destination.label}</span></p>
         <p>${r.distanceKm} km · <b>${BRL(r.price)}</b> · ${r.paymentMethod === 'pix' ? 'Pix' : 'Dinheiro'}</p></div>`;
     }).join('') : '<p class="muted">Nenhuma corrida hoje ainda.</p>';
     if (document.activeElement !== $('#tarifa')) $('#tarifa').value = cfg.farePerKm;

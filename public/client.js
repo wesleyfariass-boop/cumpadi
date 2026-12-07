@@ -5,6 +5,7 @@ const BRL = (v) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', c
 
 let minhaLocal = null;      // {lat, lng} do GPS
 let estimativa = null;      // {origin, destination, km, price}
+let fotoDataUrl = null;     // foto do passageiro (opcional), já redimensionada
 let corridaId = localStorage.getItem('cumpadi-corrida') || null;
 let timer = null;
 
@@ -23,6 +24,43 @@ function pontoOrigem() {
   if (minhaLocal) return { lat: minhaLocal.lat, lng: minhaLocal.lng, label: 'Minha localização' };
   return { text: $('#origem').value.trim() };
 }
+
+/* Foto do passageiro (opcional): redimensiona no celular antes de
+ * enviar — no máximo 256 px no lado maior, JPEG 0.8 — pra ficar
+ * leve e não estourar o limite do servidor (~300 KB). */
+function processarFoto(file) {
+  if (!file || !file.type.startsWith('image/')) { msg('Escolha uma foto.'); return; }
+  const img = new Image();
+  const url = URL.createObjectURL(file);
+  img.onload = () => {
+    const max = 256;
+    const escala = Math.min(1, max / Math.max(img.width, img.height));
+    const w = Math.max(1, Math.round(img.width * escala));
+    const h = Math.max(1, Math.round(img.height * escala));
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+    URL.revokeObjectURL(url);
+    fotoDataUrl = canvas.toDataURL('image/jpeg', 0.8);
+    const prev = $('#fotoPreview');
+    prev.src = fotoDataUrl;
+    $('#fotoBox').classList.remove('hidden');
+  };
+  img.onerror = () => { URL.revokeObjectURL(url); msg('Não consegui ler essa foto. Tente outra.'); };
+  img.src = url;
+}
+
+$('#foto').addEventListener('change', (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (f) processarFoto(f);
+});
+
+$('#btnRemoverFoto').onclick = () => {
+  fotoDataUrl = null;
+  $('#foto').value = '';
+  $('#fotoPreview').src = '';
+  $('#fotoBox').classList.add('hidden');
+};
 
 $('#btnLocal').onclick = () => {
   if (!navigator.geolocation) { msg('Seu celular não tem localização. Digite o endereço.'); return; }
@@ -66,6 +104,7 @@ $('#btnPedir').onclick = async () => {
         name: nome, phone: fone,
         origin: pontoOrigem(), destination: { text: $('#destino').value.trim() },
         payment: $('#pagamento').value,
+        ...(fotoDataUrl ? { photo: fotoDataUrl } : {}),
       }),
     });
     corridaId = r.id;
@@ -160,6 +199,10 @@ $('#btnCancelar').onclick = async () => {
 $('#btnNova').onclick = () => {
   localStorage.removeItem('cumpadi-corrida');
   corridaId = null;
+  fotoDataUrl = null;
+  $('#foto').value = '';
+  $('#fotoPreview').src = '';
+  $('#fotoBox').classList.add('hidden');
   $('#acompCard').classList.add('hidden');
   $('#formCard').classList.remove('hidden');
   $('#precoBox').classList.add('hidden');
