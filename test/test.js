@@ -202,6 +202,39 @@ async function main() {
   const loginVelho = await post('/api/admin/login', { password: 'cumpadi123' });
   ok(loginVelho.status === 401, 'senha velha não funciona mais');
 
+  console.log('== foto do passageiro (opcional) ==');
+  const fotoJpeg = 'data:image/jpeg;base64,' + Buffer.from('foto-teste').toString('base64');
+  const rideFoto = await post('/api/rides', {
+    name: 'Foto', phone: '82999111222', origin: origem, destination: destino, payment: 'dinheiro', photo: fotoJpeg,
+  });
+  ok(rideFoto.status === 201, 'corrida com foto criada (201)');
+  const rideFotoId = rideFoto.body.id;
+  const listaFoto = await j('/api/driver/rides', { headers: auth });
+  const pendente = listaFoto.body.find((r) => r.id === rideFotoId);
+  ok(pendente && !pendente.photo, 'antes de aceitar, a foto não aparece pra ele');
+  const aceitouFoto = await post(`/api/driver/rides/${rideFotoId}/accept`, {}, auth);
+  ok(aceitouFoto.body.status === 'accepted' && aceitouFoto.body.photo === fotoJpeg, 'depois de aceitar, a foto aparece');
+  const listaFoto2 = await j('/api/driver/rides', { headers: auth });
+  ok(listaFoto2.body.some((r) => r.id === rideFotoId && r.photo === fotoJpeg), 'corrida aceita lista a foto');
+  const semFoto = await post('/api/rides', {
+    name: 'Sem Foto', phone: '82999111222', origin: origem, destination: destino, payment: 'dinheiro',
+  });
+  ok(semFoto.status === 201, 'corrida sem foto continua funcionando (201)');
+  await post(`/api/rides/${semFoto.body.id}/cancel`, {});
+  const fotoGrande = 'data:image/jpeg;base64,' + 'A'.repeat(500000);
+  const grande = await post('/api/rides', {
+    name: 'Grande', phone: '82999111222', origin: origem, destination: destino, payment: 'dinheiro', photo: fotoGrande,
+  });
+  ok(grande.status === 400, 'foto grande demais rejeitada (400)');
+  const fotoRuim = await post('/api/rides', {
+    name: 'Ruim', phone: '82999111222', origin: origem, destination: destino, payment: 'pix', photo: 'data:text/plain;base64,abcd',
+  });
+  ok(fotoRuim.status === 400, 'foto que não é imagem rejeitada (400)');
+  const admFoto = await j('/api/admin/rides', { headers: auth });
+  ok(admFoto.body.some((r) => r.id === rideFotoId && r.photo === fotoJpeg), 'ADM vê a foto da corrida');
+  const fimFoto = await post(`/api/driver/rides/${rideFotoId}/finish`, {}, auth);
+  ok(fimFoto.body.status === 'finished', 'corrida com foto finalizada (motorista volta pra Livre)');
+
   server.close();
   console.log(`\n${pass} passaram, ${fail} falharam`);
   process.exit(fail ? 1 : 0);
