@@ -33,10 +33,9 @@ async function carregar() {
       api('/api/admin/points'),
     ]);
     pintarPontos(pts);
-    $('#kTotal').textContent = BRL(rel.total);
-    $('#kCorridas').textContent = rel.rideCount;
-    $('#kPag').textContent = (Object.entries(rel.byPayment).map(([k, v]) => `${k === 'pix' ? 'Pix' : 'Dinheiro'}: ${BRL(v)}`).join(' · ') || 'Sem corridas finalizadas hoje.')
-      + (rel.amountToReceive > 0 ? ` · A receber: ${BRL(rel.amountToReceive)}` : '');
+    $('#kDiario').textContent = BRL(rel.daily);
+    $('#kSemanal').textContent = BRL(rel.weekly);
+    $('#kMensal').textContent = BRL(rel.monthly);
     $('#listaCorridas').innerHTML = rides.length ? rides.map((r) => {
       const [txt, cls] = STATUS[r.status] || [r.status, 'cinza'];
       const foto = r.photo ? `<img src="${r.photo}" alt="Foto do passageiro" class="foto-mini">` : '';
@@ -105,6 +104,48 @@ $('#btnAddPonto').onclick = async () => {
     carregar();
   } catch (e) {
     $('#msgPonto').innerHTML = `<div class="erro">${e.message}</div>`;
+  }
+};
+
+/* Histórico: fica escondido e só aparece quando o dono aperta
+ * "Ver histórico". Aperta de novo pra esconder. */
+let historicoAberto = false;
+$('#btnVerHistorico').onclick = async () => {
+  historicoAberto = !historicoAberto;
+  $('#btnVerHistorico').textContent = historicoAberto ? 'Esconder histórico' : 'Ver histórico';
+  $('#listaHistorico').classList.toggle('hidden', !historicoAberto);
+  $('#btnApagarHistorico').classList.toggle('hidden', !historicoAberto);
+  if (!historicoAberto) return;
+  try {
+    const hist = await api('/api/admin/history');
+    $('#listaHistorico').innerHTML = hist.length ? hist.map((r) => {
+      const [txt, cls] = STATUS[r.status] || [r.status, 'cinza'];
+      const data = r.date ? ` · ${r.date.split('-').reverse().join('/')}` : '';
+      return `<div class="corrida"><h3>#${r.id} · ${r.passenger.name} <span class="pill ${cls}">${txt}</span></h3>
+        <p>${r.origin.label} → ${r.destination.label}</p>
+        <p>${r.distanceKm} km · <b>${BRL(r.price)}</b> · ${r.paymentMethod === 'pix' ? 'Pix' : 'Dinheiro'}${data}</p></div>`;
+    }).join('') : '<p class="muted">Nenhuma corrida em dias anteriores.</p>';
+  } catch (e) {
+    $('#listaHistorico').innerHTML = `<div class="erro">${e.message}</div>`;
+  }
+};
+
+/* Apagar histórico: apaga as corridas dos dias anteriores (o ganho de
+ * cada dia fica guardado, então diário/semanal/mensal não somem).
+ * As corridas de hoje ficam. Pede confirmação antes. */
+$('#btnApagarHistorico').onclick = async () => {
+  if (!confirm('Apagar o histórico de corridas dos dias anteriores? As corridas de hoje ficam, e o ganho diário, semanal e mensal não muda.')) return;
+  try {
+    const r = await api('/api/admin/history', { method: 'DELETE' });
+    $('#msgHistorico').innerHTML = `<div class="ok">Histórico apagado (${r.deleted} corridas). Os ganhos continuam guardados.</div>`;
+    historicoAberto = false;
+    $('#btnVerHistorico').textContent = 'Ver histórico';
+    $('#listaHistorico').classList.add('hidden');
+    $('#listaHistorico').innerHTML = '';
+    $('#btnApagarHistorico').classList.add('hidden');
+    carregar();
+  } catch (e) {
+    $('#msgHistorico').innerHTML = `<div class="erro">${e.message}</div>`;
   }
 };
 

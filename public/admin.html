@@ -29,17 +29,27 @@
 
   <div id="painel" class="hidden">
     <div class="card">
-      <h2>📊 Hoje</h2>
+      <h2>💰 Ganhos</h2>
       <div class="kpis">
-        <div class="kpi"><b id="kTotal">R$ 0,00</b><span>Total</span></div>
-        <div class="kpi"><b id="kCorridas">0</b><span>Corridas</span></div>
+        <div class="kpi"><b id="kDiario">R$ 0,00</b><span>Diário · hoje</span></div>
+        <div class="kpi"><b id="kSemanal">R$ 0,00</b><span>Semanal · últimos 7 dias</span></div>
+        <div class="kpi"><b id="kMensal">R$ 0,00</b><span>Mensal · este mês</span></div>
       </div>
-      <p id="kPag" class="muted"></p>
+      <p class="muted">Só corridas finalizadas.</p>
     </div>
 
     <div class="card">
       <h2>🚕 Corridas de hoje</h2>
       <div id="listaCorridas"></div>
+    </div>
+
+    <div class="card">
+      <h2>📜 Histórico de corridas</h2>
+      <p class="muted">Corridas dos dias anteriores. Só aparece quando você apertar o botão.</p>
+      <button class="btn branco" id="btnVerHistorico" type="button">Ver histórico</button>
+      <div id="listaHistorico" class="hidden"></div>
+      <button class="btn branco hidden" id="btnApagarHistorico" type="button">🗑️ Apagar histórico</button>
+      <div id="msgHistorico"></div>
     </div>
 
     <div class="card">

@@ -332,9 +332,50 @@ async function resolvePoint(p) {
   throw new Error('endereco_invalido');
 }
 
+/* Preço mínimo: corrida curta custa no mínimo R$ 4,50. O piso vale
+ * para qualquer distância (e não só abaixo de 2 km) para o preço não
+ * cair quando a corrida fica um pouco mais longa: 1,9 km daria
+ * R$ 4,50 e 2 km daria R$ 4,00 sem o piso. Na tarifa de R$ 2,00/km
+ * o piso cobre corridas de até 2,25 km. */
+const MIN_PRICE = 4.5;
 function priceForKm(km, farePerKm) {
-  const price = Math.round(km * Number(farePerKm) * 100) / 100;
+  const price = Math.max(MIN_PRICE, Math.round(km * Number(farePerKm) * 100) / 100);
   return { km: Math.round(km * 100) / 100, price };
+}
+
+/* Histórico de corridas: ele fica guardado e só aparece no ADM quando
+ * o dono aperta "Ver histórico" — não fica na tela o tempo todo e não
+ * é apagado sozinho. Quem quiser apagar, usa o botão "Apagar histórico"
+ * no ADM: antes de apagar, o total de cada dia finalizado é guardado
+ * em `daily_earnings`, e é de lá que saem o ganho semanal e o mensal
+ * dos dias já apagados. Corridas de hoje nunca são apagadas por aqui. */
+function isoDate(dt) { return dt.toISOString().slice(0, 10); }
+/* ride_date vem do Postgres como Date (meia-noite) ou como string:
+ * normaliza para 'YYYY-MM-DD' nos dois casos. */
+function dateStr(v) { return v instanceof Date ? v.toISOString().slice(0, 10) : String(v).slice(0, 10); }
+function addDays(dateStr, n) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return isoDate(new Date(Date.UTC(y, m - 1, d) + n * 24 * 60 * 60 * 1000));
+}
+async function archiveAndPurgeHistory(beforeDate) {
+  const { rows } = await pool.query(
+    "SELECT ride_date, SUM(price) AS total, COUNT(*) AS n FROM rides WHERE ride_date < $1 AND status = 'finished' GROUP BY ride_date ORDER BY ride_date",
+    [beforeDate]
+  );
+  for (const r of rows) {
+    const date = dateStr(r.ride_date);
+    const total = Math.round(Number(r.total) * 100) / 100;
+    const n = Number(r.n);
+    const ex = await pool.query('SELECT total, ride_count FROM daily_earnings WHERE date = $1', [date]);
+    if (ex.rows.length) {
+      await pool.query('UPDATE daily_earnings SET total = $1, ride_count = $2 WHERE date = $3',
+        [Math.round((Number(ex.rows[0].total) + total) * 100) / 100, Number(ex.rows[0].ride_count) + n, date]);
+    } else {
+      await pool.query('INSERT INTO daily_earnings (date, total, ride_count) VALUES ($1, $2, $3)', [date, total, n]);
+    }
+  }
+  const del = await pool.query('DELETE FROM rides WHERE ride_date < $1', [beforeDate]);
+  return { archivedDays: rows.length, deleted: del.rowCount || 0 };
 }
 
 /* Foto do passageiro (opcional): o navegador manda um data URL
@@ -552,6 +593,11 @@ async function initDbReal() {
       area TEXT NOT NULL DEFAULT 'Coruripe',
       type TEXT NOT NULL DEFAULT 'outro',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS daily_earnings (
+      date DATE PRIMARY KEY,
+      total NUMERIC(10,2) NOT NULL DEFAULT 0,
+      ride_count INTEGER NOT NULL DEFAULT 0
     );
   `);
   } catch (err) {
@@ -1397,23 +1443,61 @@ app.delete('/api/admin/points/:id', requireOwner, asyncHandler(async (req, res) 
 
 app.get('/api/admin/reports', requireOwner, asyncHandler(async (req, res) => {
   const date = req.query.date || nowInTZ().date;
+  // Ganhos: só corridas finalizadas. Diário = hoje, semanal = últimos
+  // 7 dias (hoje incluído), mensal = mês atual. O histórico fica
+  // guardado, então o semanal e o mensal somam as corridas dos dias
+  // anteriores; os dias já apagados pelo botão entram pelo
+  // daily_earnings, então o ganho não some junto com o histórico.
+  const weekStart = addDays(date, -6);
+  const monthStart = `${date.slice(0, 8)}01`;
   const { rows } = await pool.query(
-    "SELECT * FROM rides WHERE ride_date = $1 AND status = 'finished' ORDER BY created_at",
-    [date]
+    "SELECT * FROM rides WHERE ride_date >= $1 AND ride_date <= $2 AND status = 'finished' ORDER BY created_at",
+    [monthStart, date]
   );
-  const total = rows.reduce((s, r) => s + Number(r.price), 0);
-  const toReceive = rows.filter((r) => r.payment_status === 'pending')
+  const { rows: archived } = await pool.query(
+    'SELECT date, total FROM daily_earnings WHERE date >= $1 AND date < $2 ORDER BY date',
+    [monthStart, date]
+  );
+  const sum = (list) => Math.round(list.reduce((s, r) => s + Number(r.price ?? r.total), 0) * 100) / 100;
+  const dayRows = rows.filter((r) => dateStr(r.ride_date) === date);
+  const weekRows = rows.filter((r) => dateStr(r.ride_date) >= weekStart);
+  const total = sum(dayRows);
+  const weekly = sum(weekRows) + sum(archived.filter((r) => dateStr(r.date) >= weekStart));
+  const monthly = sum(rows) + sum(archived);
+  const toReceive = dayRows.filter((r) => r.payment_status === 'pending')
     .reduce((s, r) => s + Number(r.price), 0);
   const byPayment = {};
-  for (const r of rows) byPayment[r.payment_method] = (byPayment[r.payment_method] || 0) + Number(r.price);
+  for (const r of dayRows) byPayment[r.payment_method] = (byPayment[r.payment_method] || 0) + Number(r.price);
   res.json({
     date,
-    total: Math.round(total * 100) / 100,
+    total,
+    daily: total,
+    weekly,
+    monthly,
     amountToReceive: Math.round(toReceive * 100) / 100,
-    rideCount: rows.length,
+    rideCount: dayRows.length,
     byPayment,
-    rides: rows.map(rideOut),
+    rides: dayRows.map(rideOut),
   });
+}));
+
+/* Histórico de corridas (só aparece no ADM quando o dono aperta
+ * "Ver histórico"): corridas dos dias anteriores, mais recentes
+ * primeiro, até 100. As de hoje ficam em "Corridas de hoje". */
+app.get('/api/admin/history', requireOwner, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    'SELECT * FROM rides WHERE ride_date < $1 ORDER BY ride_date DESC, created_at DESC LIMIT 100',
+    [nowInTZ().date]
+  );
+  res.json(rows.map(rideOut));
+}));
+
+/* Botão "Apagar histórico" do ADM: apaga as corridas dos dias
+ * anteriores (guardando o ganho de cada dia) e devolve o que foi feito.
+ * As corridas de hoje ficam. */
+app.delete('/api/admin/history', requireOwner, asyncHandler(async (req, res) => {
+  const out = await archiveAndPurgeHistory(nowInTZ().date);
+  res.json({ ok: true, ...out });
 }));
 
 /* ------------------------------------------------------------------ */
@@ -1450,4 +1534,5 @@ module.exports.pool = pool;
 module.exports.initDb = initDb;
 module.exports.haversineKm = haversineKm;
 module.exports.priceForKm = priceForKm;
+module.exports.archiveAndPurgeHistory = archiveAndPurgeHistory;
 module.exports.DEFAULT_POINTS = DEFAULT_POINTS;

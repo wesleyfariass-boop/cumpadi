@@ -43,6 +43,11 @@ async function main() {
   ok(km > 5 && km < 10, `haversine ~7.8km (deu ${km.toFixed(2)})`);
   ok(priceForKm(5, 2).price === 10, 'preço 5km x R$2 = R$10');
   ok(priceForKm(2.345, 2).km === 2.35, 'km arredondado em 2 casas');
+  ok(priceForKm(1, 2).price === 4.5, 'corrida de 1 km: preço mínimo R$4,50');
+  ok(priceForKm(0.5, 2).price === 4.5, 'corrida de 0,5 km: preço mínimo R$4,50');
+  ok(priceForKm(1.9, 2).price === 4.5, 'corrida de 1,9 km: preço mínimo R$4,50');
+  ok(priceForKm(2, 2).price === 4.5, 'corrida de 2 km não fica abaixo do mínimo');
+  ok(priceForKm(3, 2).price === 6, 'corrida de 3 km: R$6, acima do mínimo');
 
   console.log('== saúde e tarifa ==');
   ok((await j('/api/health')).body.ok === true, 'health 200 ok:true');
@@ -56,7 +61,7 @@ async function main() {
   ok(est.status === 200 && est.body.km > 0, `estimativa km=${est.body.km}`);
   ok(Math.abs(est.body.price - est.body.km * 2) < 0.02, 'preço da estimativa = km x R$2');
   const ruim = await post('/api/public/estimate', { origin: origem, destination: origem });
-  ok(ruim.status === 200 && ruim.body.price === 0, 'mesmo lugar dá preço zero na estimativa');
+  ok(ruim.status === 200 && ruim.body.km === 0 && ruim.body.price === 4.5, 'mesmo lugar: 0 km, preço mínimo R$4,50');
 
   const badPhone = await post('/api/rides', { name: 'Ana', phone: '123', origin: origem, destination: destino });
   ok(badPhone.status === 400, 'telefone curto rejeitado (400)');
@@ -211,6 +216,29 @@ async function main() {
   ok(rel.body.rideCount === 2, 'relatório conta só as 2 finalizadas');
   ok(rel.body.amountToReceive > 0, 'relatório mostra valor a receber (corrida 3 sem confirmação)');
   ok(rel.body.total > 0 && rel.body.byPayment.pix > 0 && rel.body.byPayment.dinheiro > 0, 'relatório soma por pagamento');
+  ok(rel.body.daily === rel.body.total && rel.body.weekly >= rel.body.daily && rel.body.monthly >= rel.body.weekly,
+    'ganhos: diário = total de hoje, semanal e mensal maiores ou iguais');
+
+  console.log('== ganhos e apagar histórico ==');
+  const [ty, tm, td] = rel.body.date.split('-').map(Number);
+  const ontem = new Date(Date.UTC(ty, tm - 1, td) - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  await pool.query(`INSERT INTO rides (ride_date, passenger_name, passenger_phone, origin_label, origin_lat, origin_lng,
+    dest_label, dest_lat, dest_lng, distance_km, price, fare_per_km, payment_method, payment_status, status)
+    VALUES ($1, 'Ontem', '82999000000', 'A', -9.75, -36.04, 'B', -9.71, -36.02, 5, 10, 2, 'dinheiro', 'pending', 'finished')`, [ontem]);
+  const hist = await j('/api/admin/history', { headers: auth });
+  ok(hist.status === 200 && hist.body.some((r) => r.passenger.name === 'Ontem'), 'histórico lista a corrida de ontem');
+  ok(!hist.body.some((r) => r.date === rel.body.date), 'histórico não traz as corridas de hoje');
+  const relAntes = await j('/api/admin/reports', { headers: auth });
+  ok(Math.abs(relAntes.body.weekly - (rel.body.weekly + 10)) < 0.01, 'ganho semanal soma os R$10 de ontem com o histórico guardado');
+  ok(relAntes.body.daily === rel.body.daily, 'ganho diário não muda com a corrida de ontem');
+  const apagar = await j('/api/admin/history', { method: 'DELETE', headers: auth });
+  ok(apagar.status === 200 && apagar.body.ok === true, 'botão apagar histórico responde ok');
+  const sobrou = await pool.query('SELECT COUNT(*) AS n FROM rides WHERE ride_date = $1', [ontem]);
+  ok(Number(sobrou.rows[0].n) === 0, 'corrida de ontem foi apagada do histórico');
+  const rel2 = await j('/api/admin/reports', { headers: auth });
+  ok(rel2.body.daily === rel.body.daily, 'apagar histórico não muda o ganho diário');
+  ok(Math.abs(rel2.body.weekly - (rel.body.weekly + 10)) < 0.01, 'ganho semanal guarda os R$10 de ontem');
+  ok(Math.abs(rel2.body.monthly - (rel.body.monthly + 10)) < 0.01, 'ganho mensal guarda os R$10 de ontem');
 
   console.log('== senha nova ==');
   await j('/api/admin/settings', { method: 'PUT', headers: auth, body: JSON.stringify({ newPassword: 'nova1234' }) });
