@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cumpadi — Motorista</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="capa">
+  <h1>CUMPADI <span>• Motorista</span></h1>
+  <p>Só você dirige — as corridas chegam direto aqui</p>
+</header>
+<main>
+  <div class="card" id="loginCard">
+    <h2>🔐 Entrar</h2>
+    <label>Senha</label>
+    <input id="senha" type="password" placeholder="Sua senha">
+    <button class="btn vermelho" id="btnLogin">Entrar</button>
+    <div id="msgLogin"></div>
+  </div>
+
+  <div id="painel" class="hidden">
+    <div class="card">
+      <h2>🛵 Você está <span id="estadoTxt">online</span></h2>
+      <button class="btn verde" id="btnOnline">Ficar online</button>
+      <button class="btn branco hidden" id="btnOffline">Ficar offline</button>
+      <p class="muted">Offline: os passageiros veem que não há motorista no momento.</p>
+    </div>
+    <div id="alertaBox"></div>
+    <div id="corridaBox"></div>
+    <div class="card">
+      <h2>📋 Corridas de hoje</h2>
+      <div id="listaHoje"></div>
+    </div>
+    <button class="btn branco" id="btnSair">Sair</button>
+  </div>
+</main>
+<nav class="baixo">
+  <a href="/">🚕 Passageiro</a>
+  <a href="/motorista" class="ativo">🛵 Motorista</a>
+  <a href="/admin">🔧 ADM</a>
+</nav>
+<script src="/motorista.js"></script>
+</body>
+</html>

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cumpadi — ADM</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="capa">
+  <h1>CUMPADI <span>• ADM</span></h1>
+  <p>Painel do dono — corridas, tarifa e relatório</p>
+</header>
+<main>
+  <div class="card" id="loginCard">
+    <h2>🔐 Entrar no painel</h2>
+    <label>Senha</label>
+    <input id="senha" type="password" placeholder="Sua senha">
+    <button class="btn vermelho" id="btnLogin">Entrar</button>
+    <div id="msgLogin"></div>
+  </div>
+
+  <div id="painel" class="hidden">
+    <div class="card">
+      <h2>📊 Hoje</h2>
+      <div class="kpis">
+        <div class="kpi"><b id="kTotal">R$ 0,00</b><span>Total</span></div>
+        <div class="kpi"><b id="kCorridas">0</b><span>Corridas</span></div>
+      </div>
+      <p id="kPag" class="muted"></p>
+    </div>
+
+    <div class="card">
+      <h2>🚕 Corridas de hoje</h2>
+      <div id="listaCorridas"></div>
+    </div>
+
+    <div class="card">
+      <h2>⚙️ Configurações</h2>
+      <label>Tarifa (R$ por km)</label>
+      <input id="tarifa" type="number" step="0.10" min="0.5" max="20">
+      <label>Nome do app</label>
+      <input id="nomeApp">
+      <label>Seu nome (motorista)</label>
+      <input id="nomeMotorista">
+      <label>Veículo (ex.: Moto Honda CG 160 — ABC1D23)</label>
+      <input id="veiculo">
+      <label>Sua chave Pix</label>
+      <input id="pix">
+      <label>Nova senha do painel (deixe em branco pra não mudar)</label>
+      <input id="novaSenha" type="password" placeholder="Mín. 4 caracteres">
+      <button class="btn vermelho" id="btnSalvar">Salvar</button>
+      <div id="msgCfg"></div>
+    </div>
+    <button class="btn branco" id="btnSair">Sair do painel</button>
+  </div>
+</main>
+<nav class="baixo">
+  <a href="/">🚕 Passageiro</a>
+  <a href="/motorista">🛵 Motorista</a>
+  <a href="/admin" class="ativo">🔧 ADM</a>
+</nav>
+<script src="/admin.js"></script>
+</body>
+</html>

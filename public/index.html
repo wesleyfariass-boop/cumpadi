@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cumpadi — Corridas</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="capa">
+  <h1>CUMPADI <span>• Corridas</span></h1>
+  <p>Corrida de passageiro na cidade — R$ 2,00 por km</p>
+</header>
+<main>
+  <div class="card" id="formCard">
+    <h2>🚕 Pedir uma corrida</h2>
+    <label>Seu nome</label>
+    <input id="nome" placeholder="Ex.: Maria Silva" autocomplete="name">
+    <label>Seu WhatsApp</label>
+    <input id="fone" placeholder="(82) 99999-9999" inputmode="tel" autocomplete="tel">
+    <label>De onde você sai?</label>
+    <input id="origem" placeholder="Rua, número e bairro">
+    <button class="btn branco pequeno" id="btnLocal">📍 Usar minha localização</button>
+    <label>Para onde você vai?</label>
+    <input id="destino" placeholder="Rua, número e bairro">
+    <label>Pagamento</label>
+    <select id="pagamento">
+      <option value="dinheiro">Dinheiro</option>
+      <option value="pix">Pix</option>
+    </select>
+    <button class="btn vermelho" id="btnPreco">Ver preço</button>
+    <div id="precoBox" class="hidden">
+      <div class="preco"><span id="precoValor"></span><small id="precoDetalhe"></small></div>
+      <button class="btn verde" id="btnPedir">Pedir corrida</button>
+    </div>
+    <div id="msg"></div>
+  </div>
+
+  <div class="card hidden" id="acompCard">
+    <h2>🛵 Sua corrida <span id="corridaId"></span></h2>
+    <div class="etapas" id="etapas">
+      <div class="etapa" data-e="requested">Aguardando</div>
+      <div class="etapa" data-e="accepted">A caminho</div>
+      <div class="etapa" data-e="arrived">Chegou</div>
+      <div class="etapa" data-e="on_trip">Em corrida</div>
+      <div class="etapa" data-e="finished">Finalizada</div>
+    </div>
+    <p id="statusTexto" class="muted"></p>
+    <p><b>De:</b> <span id="acOrigem"></span><br><b>Para:</b> <span id="acDestino"></span></p>
+    <p class="valor" id="acPreco"></p>
+    <p id="acMotorista" class="muted"></p>
+    <p id="acPix" class="hidden"></p>
+    <button class="btn branco" id="btnCancelar">Cancelar corrida</button>
+    <button class="btn vermelho hidden" id="btnNova">Pedir outra corrida</button>
+  </div>
+</main>
+<nav class="baixo">
+  <a href="/" class="ativo">🚕 Passageiro</a>
+  <a href="/motorista">🛵 Motorista</a>
+  <a href="/admin">🔧 ADM</a>
+</nav>
+<script src="/client.js"></script>
+</body>
+</html>
