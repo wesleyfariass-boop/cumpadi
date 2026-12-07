@@ -56,8 +56,13 @@ function cardCorrida(r, nova) {
   const div = document.createElement('div');
   if (nova) {
     div.className = 'alerta';
+    // Na oferta ele já vê quem é: foto e nome do passageiro, junto com
+    // origem, destino e valor — pra decidir se aceita. O telefone só
+    // aparece depois de aceitar.
+    const foto = r.photo ? `<img src="${r.photo}" alt="Foto do passageiro" class="foto-passageiro">` : '';
     div.innerHTML = `
       <h2>🔔 CORRIDA NOVA!</h2>
+      <p class="foto-linha">${foto}<span><b>${r.passenger.name}</b></span></p>
       <p><b>De:</b> ${r.origin.label}<br><b>Para:</b> ${r.destination.label}</p>
       <p class="valor">${BRL(r.price)} · ${r.distanceKm} km</p>
       <button class="btn verde" data-a="accept">✓ Aceitar corrida</button>
@@ -74,8 +79,8 @@ function cardCorrida(r, nova) {
     if (r.status === 'accepted') botoes = `<button class="btn verde" data-a="arrived">📍 Cheguei no cliente</button>`;
     if (r.status === 'arrived') botoes = `<button class="btn verde" data-a="start">🚕 Iniciar corrida</button>`;
     if (r.status === 'on_trip') botoes = `<button class="btn preto" data-a="finish">🏁 Finalizar corrida</button>`;
-    // Foto do passageiro (quando ele mandou): aparece só DEPOIS de
-    // aceitar, pra você reconhecer quem é na hora de buscar.
+    // Foto do passageiro (quando ele mandou): aparece na oferta e
+    // continua aqui depois de aceitar, pra você reconhecer quem é.
     const foto = r.photo ? `<img src="${r.photo}" alt="Foto do passageiro" class="foto-passageiro">` : '';
     div.innerHTML = `
       <h3>Corrida #${r.id} · ${r.status === 'accepted' ? 'ACEITA' : r.status === 'arrived' ? 'NO LOCAL' : 'EM CORRIDA'}</h3>
