@@ -356,6 +356,88 @@ async function main() {
   await post(`/api/rides/${rideSemConta.body.id}/cancel`, {});
   await post(`/api/rides/${ridePerfil.body.id}/cancel`, {});
 
+  console.log('== bate-papo da corrida ==');
+  const rideChat = await post('/api/rides', {
+    name: 'Chat', phone: '82999111777', origin: origem, destination: destino, payment: 'dinheiro',
+  });
+  ok(rideChat.status === 201, 'corrida do bate-papo criada (201)');
+  const rideChatId = rideChat.body.id;
+  const guestChat = { phone: '82999111777' };
+  // Antes de aceitar, o bate-papo não abre — nem pro motorista, nem pro passageiro.
+  const msgAntesMotorista = await j(`/api/rides/${rideChatId}/messages`, { headers: auth });
+  ok(msgAntesMotorista.status === 409, 'bate-papo antes de aceitar dá 409 pro motorista');
+  const msgAntesPassageiro = await post(`/api/rides/${rideChatId}/messages`, { text: 'Oi', ...guestChat });
+  ok(msgAntesPassageiro.status === 409, 'mensagem antes de aceitar dá 409');
+  const aceitouChat = await post(`/api/driver/rides/${rideChatId}/accept`, {}, auth);
+  ok(aceitouChat.body.status === 'accepted', 'aceitou a corrida do bate-papo');
+  // Passageiro manda, motorista lê; motorista manda, passageiro lê.
+  const msgP = await post(`/api/rides/${rideChatId}/messages`, { text: 'Oi, estou na porta', ...guestChat });
+  ok(msgP.status === 201 && msgP.body.sender === 'passenger', 'passageiro manda mensagem (201)');
+  const lidasMotorista = await j(`/api/rides/${rideChatId}/messages`, { headers: auth });
+  ok(lidasMotorista.status === 200 && lidasMotorista.body.length === 1, 'motorista lê a mensagem do passageiro');
+  ok(lidasMotorista.body[0].text === 'Oi, estou na porta', 'motorista lê o texto certo');
+  const msgM = await post(`/api/rides/${rideChatId}/messages`, { text: 'Estou chegando' }, auth);
+  ok(msgM.status === 201 && msgM.body.sender === 'driver', 'motorista manda mensagem (201)');
+  const lidasPassageiro = await j(`/api/rides/${rideChatId}/messages?phone=82999111777`);
+  ok(lidasPassageiro.status === 200 && lidasPassageiro.body.length === 2, 'passageiro lê as duas mensagens');
+  ok(lidasPassageiro.body[1].sender === 'driver', 'passageiro vê a mensagem como do motorista');
+  // Estranho não lê nem manda.
+  const msgEstranho = await j(`/api/rides/${rideChatId}/messages?phone=82999000000`);
+  ok(msgEstranho.status === 403, 'outro número não lê o bate-papo (403)');
+  const msgEstranho2 = await post(`/api/rides/${rideChatId}/messages`, { text: 'sou estranho', phone: '82999000000' });
+  ok(msgEstranho2.status === 403, 'outro número não manda mensagem (403)');
+  const msgSemId = await j(`/api/rides/${rideChatId}/messages`);
+  ok(msgSemId.status === 403, 'sem login e sem número, não lê o bate-papo (403)');
+  // Outra conta logada não vê o bate-papo desta corrida.
+  const msgOutraConta = await j(`/api/rides/${rideChatId}/messages`, { headers: authB });
+  ok(msgOutraConta.status === 403, 'outra conta não lê o bate-papo (403)');
+  // A própria conta do passageiro da corrida lê.
+  const regChat = await post('/api/passenger/register', { name: 'Chat', phone: '82999111777', password: 'chat1234' });
+  ok(regChat.status === 201, 'conta do passageiro da corrida criada (201)');
+  const authChat = { Authorization: 'Bearer ' + regChat.body.token };
+  const lidasConta = await j(`/api/rides/${rideChatId}/messages`, { headers: authChat });
+  ok(lidasConta.status === 200 && lidasConta.body.length === 2, 'a própria conta lê o bate-papo');
+  // Mensagem vazia e longa demais são rejeitadas.
+  const msgVazia = await post(`/api/rides/${rideChatId}/messages`, { text: '   ', ...guestChat });
+  ok(msgVazia.status === 400, 'mensagem vazia dá 400');
+  const msgLonga = await post(`/api/rides/${rideChatId}/messages`, { text: 'x'.repeat(501), ...guestChat });
+  ok(msgLonga.status === 400, 'mensagem com mais de 500 letras dá 400');
+
+  console.log('== espera máxima de 3 minutos ==');
+  const rideEspera = await post('/api/rides', {
+    name: 'Espera', phone: '82999111888', origin: origem, destination: destino, payment: 'dinheiro',
+  });
+  const rideEsperaId = rideEspera.body.id;
+  await post(`/api/driver/rides/${rideEsperaId}/accept`, {}, auth);
+  // Cancelar por espera antes de chegar dá 409.
+  const cancCedo1 = await post(`/api/driver/rides/${rideEsperaId}/cancel-wait`, {}, auth);
+  ok(cancCedo1.status === 409, 'cancelar por espera antes de chegar dá 409');
+  // Chegou: o fim da espera é a chegada + 3 minutos, e o passageiro vê.
+  const chegouChat = await post(`/api/driver/rides/${rideChatId}/arrived`, {}, auth);
+  ok(chegouChat.body.status === 'arrived', 'chegou no cliente da corrida do bate-papo');
+  ok(chegouChat.body.waitUntil, 'corrida chegada mostra o fim da espera');
+  const esperaMs = new Date(chegouChat.body.waitUntil).getTime() - new Date(chegouChat.body.arrivedAt).getTime();
+  ok(Math.abs(esperaMs - 180000) < 2000, 'fim da espera = chegada + 3 minutos');
+  const trackEspera = await j(`/api/rides/${rideChatId}`);
+  ok(trackEspera.body.waitUntil === chegouChat.body.waitUntil, 'passageiro vê o fim da espera no acompanhamento');
+  // Antes dos 3 minutos, cancelar por espera dá 409.
+  const cancCedo2 = await post(`/api/driver/rides/${rideChatId}/cancel-wait`, {}, auth);
+  ok(cancCedo2.status === 409, 'cancelar por espera antes dos 3 minutos dá 409');
+  // Volta o relógio 4 minutos (sem esperar de verdade) e cancela.
+  await pool.query('UPDATE rides SET arrived_at = $1 WHERE id = $2', [new Date(Date.now() - 4 * 60 * 1000), rideChatId]);
+  const cancEspera = await post(`/api/driver/rides/${rideChatId}/cancel-wait`, {}, auth);
+  ok(cancEspera.body.status === 'cancelled', 'depois dos 3 minutos, cancela por espera');
+  ok(cancEspera.body.cancelReason === 'espera', 'cancelamento marcado como por espera');
+  const stAposEspera = await j('/api/driver/status', { headers: auth });
+  ok(stAposEspera.body.status === 'livre', 'cancelar por espera volta pra Livre');
+  const trackCanc = await j(`/api/rides/${rideChatId}`);
+  ok(trackCanc.body.status === 'cancelled' && trackCanc.body.cancelReason === 'espera', 'passageiro vê o cancelamento por espera');
+  // Bate-papo fecha depois do cancelamento.
+  const msgAposCanc = await j(`/api/rides/${rideChatId}/messages`, { headers: auth });
+  ok(msgAposCanc.status === 409, 'bate-papo fecha depois do cancelamento (409)');
+  const fimEspera = await post(`/api/driver/rides/${rideEsperaId}/finish`, {}, auth);
+  ok(fimEspera.body.status === 'finished', 'corrida da espera finalizada (limpeza)');
+
   server.close();
   console.log(`\n${pass} passaram, ${fail} falharam`);
   process.exit(fail ? 1 : 0);
