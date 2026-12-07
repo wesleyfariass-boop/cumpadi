@@ -1,0 +1,583 @@
+/**
+ * Cumpadi — app de corridas de passageiro (tipo 99), só o dono dirige.
+ *
+ * Um único servidor Express:
+ *  - Passageiro em `/` (pede a corrida, vê o preço por km, acompanha)
+ *  - Tela do motorista em `/motorista` (só o dono: recebe a corrida,
+ *    aceita/recusa, rota, chegou, finalizou)
+ *  - Painel do dono em `/admin` (corridas, tarifa R$/km, relatório do dia)
+ *  - Banco Postgres via DATABASE_URL (Railway: referenciar o Postgres).
+ *
+ * Regras de negócio (confirmadas pelo dono):
+ *  - Só ele dirige: não há cadastro de motorista, nem oferta para vários.
+ *    O pedido da corrida vai direto pra tela dele; ele aceita ou recusa.
+ *  - Preço por distância: R$ 2,00 por km (configurável no painel).
+ *    Preço e total são calculados no servidor, nunca no que o navegador manda.
+ *  - Distância: geocodificação dos endereços no OpenStreetMap Nominatim
+ *    (grátis, sem chave) + distância haversine. Com coordenadas (GPS do
+ *    celular) não precisa geocodificar.
+ *  - Pagamento: o passageiro escolhe Pix ou dinheiro ao pedir, mas só
+ *    paga NO FIM da corrida: na tela de acompanhamento aparece o valor
+ *    final com o Pix do dono (QR Code / copia-e-cola) ou o valor em
+ *    dinheiro, e o motorista confirma com "Pagamento recebido".
+ *    Nada é cobrado nem confirmado antes da corrida terminar.
+ *  - Recusa: a corrida volta a ficar aguardando (o passageiro continua
+ *    esperando e pode cancelar).
+ */
+'use strict';
+
+const express = require('express');
+const crypto = require('crypto');
+const path = require('path');
+const QRCode = require('qrcode');
+const { Pool } = require('pg');
+
+const PORT = process.env.PORT || 3000;
+const TZ = 'America/Maceio';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'cumpadi123';
+const TOKEN_SECRET = process.env.ADMIN_TOKEN_SECRET || crypto.randomBytes(32).toString('hex');
+
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: process.env.DATABASE_URL && /railway|render|neon|supabase/i.test(process.env.DATABASE_URL)
+    ? { rejectUnauthorized: false }
+    : undefined,
+});
+
+const app = express();
+app.use(express.json({ limit: '1mb' }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+/* ------------------------------------------------------------------ */
+/* Utilidades                                                          */
+/* ------------------------------------------------------------------ */
+
+const BRL = (v) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+function sha256(s) {
+  return crypto.createHash('sha256').update(String(s)).digest('hex');
+}
+
+function safeEqual(a, b) {
+  const ba = Buffer.from(String(a));
+  const bb = Buffer.from(String(b));
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
+
+function signToken(payload) {
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+function verifyToken(token) {
+  if (!token) return null;
+  const [body, sig] = String(token).split('.');
+  if (!body || !sig) return null;
+  const expect = crypto.createHmac('sha256', TOKEN_SECRET).update(body).digest('base64url');
+  if (!safeEqual(sig, expect)) return null;
+  try {
+    const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    if (!p.exp || Date.now() > p.exp) return null;
+    return p;
+  } catch { return null; }
+}
+
+function requireOwner(req, res, next) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+  const p = verifyToken(token);
+  if (!p || p.role !== 'owner') return res.status(401).json({ error: 'Não autorizado' });
+  req.owner = p;
+  next();
+}
+
+/** Data/hora atuais no fuso. Retorna { date: 'YYYY-MM-DD', hhmm: 'HH:MM' }. */
+function nowInTZ(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date);
+  const get = (t) => parts.find((p) => p.type === t).value;
+  return { date: `${get('year')}-${get('month')}-${get('day')}`, hhmm: `${get('hour')}:${get('minute')}` };
+}
+
+function asyncHandler(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+}
+
+/* Distância haversine em km entre dois pontos {lat, lng}. */
+function haversineKm(a, b) {
+  const R = 6371;
+  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+  const dLng = ((b.lng - a.lng) * Math.PI) / 180;
+  const la1 = (a.lat * Math.PI) / 180;
+  const la2 = (b.lat * Math.PI) / 180;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+/** Geocodifica um endereço no Nominatim (OSM). Retorna {lat, lng, label} ou null. */
+async function geocode(text) {
+  const q = String(text || '').trim();
+  if (!q) return null;
+  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=br&q=${encodeURIComponent(q + ', Coruripe, AL')}`;
+  const r = await fetch(url, { headers: { 'User-Agent': 'CumpadiRides/1.0' } });
+  if (!r.ok) return null;
+  const arr = await r.json();
+  if (!arr || !arr.length) return null;
+  return { lat: Number(arr[0].lat), lng: Number(arr[0].lon), label: arr[0].display_name };
+}
+
+/**
+ * Resolve um ponto: {lat, lng} direto, ou {text} geocodificado.
+ * Retorna {lat, lng, label} ou lança Error('endereco_nao_encontrado').
+ */
+async function resolvePoint(p) {
+  if (!p) throw new Error('endereco_invalido');
+  if (typeof p.lat === 'number' && typeof p.lng === 'number') {
+    return { lat: p.lat, lng: p.lng, label: p.label || 'Minha localização' };
+  }
+  if (typeof p.text === 'string' && p.text.trim()) {
+    const g = await geocode(p.text);
+    if (!g) throw new Error('endereco_nao_encontrado');
+    return { lat: g.lat, lng: g.lng, label: p.text.trim() };
+  }
+  throw new Error('endereco_invalido');
+}
+
+function priceForKm(km, farePerKm) {
+  const price = Math.round(km * Number(farePerKm) * 100) / 100;
+  return { km: Math.round(km * 100) / 100, price };
+}
+
+/* ------------------------------------------------------------------ */
+/* Pix copia-e-cola (BR Code estático, padrão do Banco Central)        */
+/* ------------------------------------------------------------------ */
+
+function emv(id, value) {
+  return id + String(value.length).padStart(2, '0') + value;
+}
+
+function pixPayload(key, amount, name, city) {
+  const gui = emv('00', 'br.gov.bcb.pix') + emv('01', String(key));
+  let p = '';
+  p += emv('00', '01');                 // Payload Format Indicator
+  p += emv('26', gui);                  // Merchant Account Information
+  p += emv('52', '0000');               // MCC
+  p += emv('53', '986');                // moeda BRL
+  p += emv('54', Number(amount).toFixed(2));
+  p += emv('58', 'BR');                 // país
+  p += emv('59', String(name || 'Cumpadi').slice(0, 25));
+  p += emv('60', String(city || 'Coruripe').slice(0, 15));
+  p += emv('62', emv('05', 'CUMPADI'));
+  p += '6304';
+  const crc = crc16ccitt(p);
+  return p + crc;
+}
+
+function crc16ccitt(str) {
+  let crc = 0xffff;
+  for (let i = 0; i < str.length; i++) {
+    crc ^= str.charCodeAt(i) << 8;
+    for (let j = 0; j < 8; j++) {
+      crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) : (crc << 1);
+      crc &= 0xffff;
+    }
+  }
+  return crc.toString(16).toUpperCase().padStart(4, '0');
+}
+
+/* ------------------------------------------------------------------ */
+/* Banco: tabelas + seed                                               */
+/* ------------------------------------------------------------------ */
+
+async function initDb() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS rides (
+      id SERIAL PRIMARY KEY,
+      ride_date DATE NOT NULL,
+      passenger_name TEXT NOT NULL,
+      passenger_phone TEXT NOT NULL,
+      origin_label TEXT NOT NULL,
+      origin_lat DOUBLE PRECISION,
+      origin_lng DOUBLE PRECISION,
+      dest_label TEXT NOT NULL,
+      dest_lat DOUBLE PRECISION,
+      dest_lng DOUBLE PRECISION,
+      distance_km NUMERIC(8,2) NOT NULL,
+      price NUMERIC(10,2) NOT NULL,
+      fare_per_km NUMERIC(6,2) NOT NULL,
+      payment_method TEXT NOT NULL DEFAULT 'dinheiro',
+      payment_status TEXT NOT NULL DEFAULT 'pending',
+      status TEXT NOT NULL DEFAULT 'requested',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      accepted_at TIMESTAMPTZ,
+      arrived_at TIMESTAMPTZ,
+      started_at TIMESTAMPTZ,
+      finished_at TIMESTAMPTZ
+    );
+  `);
+  await pool.query(`
+    INSERT INTO settings (key, value) VALUES
+      ('app_name', 'Cumpadi'),
+      ('fare_per_km', '2.00'),
+      ('driver_name', 'Cumpadi'),
+      ('vehicle', ''),
+      ('pix_key', ''),
+      ('password_hash', $1)
+    ON CONFLICT (key) DO NOTHING;
+  `, [sha256(ADMIN_PASSWORD)]);
+}
+
+async function getSettings() {
+  const { rows } = await pool.query('SELECT key, value FROM settings');
+  const s = {};
+  for (const r of rows) s[r.key] = r.value;
+  return {
+    appName: s.app_name || 'Cumpadi',
+    farePerKm: Number(s.fare_per_km || 2),
+    driverName: s.driver_name || 'Cumpadi',
+    vehicle: s.vehicle || '',
+    pixKey: s.pix_key || '',
+  };
+}
+
+async function getPasswordHash() {
+  const { rows } = await pool.query("SELECT value FROM settings WHERE key = 'password_hash'");
+  return rows.length ? rows[0].value : sha256(ADMIN_PASSWORD);
+}
+
+function rideOut(r) {
+  return {
+    id: r.id,
+    date: r.ride_date instanceof Date ? r.ride_date.toISOString().slice(0, 10) : String(r.ride_date).slice(0, 10),
+    passenger: { name: r.passenger_name, phone: r.passenger_phone },
+    origin: { label: r.origin_label, lat: r.origin_lat, lng: r.origin_lng },
+    destination: { label: r.dest_label, lat: r.dest_lat, lng: r.dest_lng },
+    distanceKm: Number(r.distance_km),
+    price: Number(r.price),
+    farePerKm: Number(r.fare_per_km),
+    paymentMethod: r.payment_method,
+    paymentStatus: r.payment_status,
+    status: r.status,
+    createdAt: r.created_at,
+    acceptedAt: r.accepted_at,
+    arrivedAt: r.arrived_at,
+    startedAt: r.started_at,
+    finishedAt: r.finished_at,
+  };
+}
+
+/* Só o que o passageiro pode ver (sem dados do dono). */
+function ridePublic(r) {
+  const o = rideOut(r);
+  return {
+    id: o.id,
+    origin: o.origin,
+    destination: o.destination,
+    distanceKm: o.distanceKm,
+    price: o.price,
+    paymentMethod: o.paymentMethod,
+    paymentStatus: o.paymentStatus,
+    status: o.status,
+    createdAt: o.createdAt,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Rotas públicas                                                      */
+/* ------------------------------------------------------------------ */
+
+app.get('/api/health', (req, res) => res.json({ ok: true }));
+
+app.get('/api/public/fare', asyncHandler(async (req, res) => {
+  const s = await getSettings();
+  res.json({ appName: s.appName, farePerKm: s.farePerKm, driverName: s.driverName, vehicle: s.vehicle });
+}));
+
+/** Estima distância e preço antes de pedir a corrida. */
+app.post('/api/public/estimate', asyncHandler(async (req, res) => {
+  const s = await getSettings();
+  let origin, dest;
+  try {
+    origin = await resolvePoint(req.body && req.body.origin);
+    dest = await resolvePoint(req.body && req.body.destination);
+  } catch (e) {
+    if (e.message === 'endereco_nao_encontrado') {
+      return res.status(400).json({ error: 'Não achei esse endereço. Tente escrever com rua e bairro.' });
+    }
+    return res.status(400).json({ error: 'Informe origem e destino.' });
+  }
+  const km = haversineKm(origin, dest);
+  const { price } = priceForKm(km, s.farePerKm);
+  res.json({ origin, destination: dest, km: Math.round(km * 100) / 100, price, farePerKm: s.farePerKm });
+}));
+
+/** Passageiro pede a corrida. */
+app.post('/api/rides', asyncHandler(async (req, res) => {
+  const b = req.body || {};
+  const name = String(b.name || '').trim();
+  const phone = String(b.phone || '').trim().replace(/\D/g, '');
+  const payment = b.payment === 'pix' ? 'pix' : 'dinheiro';
+  if (!name || phone.length < 10) {
+    return res.status(400).json({ error: 'Informe seu nome e um WhatsApp válido.' });
+  }
+  const s = await getSettings();
+  let origin, dest;
+  try {
+    origin = await resolvePoint(b.origin);
+    dest = await resolvePoint(b.destination);
+  } catch (e) {
+    if (e.message === 'endereco_nao_encontrado') {
+      return res.status(400).json({ error: 'Não achei esse endereço. Tente escrever com rua e bairro.' });
+    }
+    return res.status(400).json({ error: 'Informe origem e destino.' });
+  }
+  const km = haversineKm(origin, dest);
+  if (km < 0.05) return res.status(400).json({ error: 'Origem e destino são o mesmo lugar.' });
+  const { price } = priceForKm(km, s.farePerKm);
+  const { rows } = await pool.query(
+    `INSERT INTO rides (ride_date, passenger_name, passenger_phone, origin_label, origin_lat, origin_lng,
+       dest_label, dest_lat, dest_lng, distance_km, price, fare_per_km, payment_method)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+    [nowInTZ().date, name, phone, origin.label, origin.lat, origin.lng,
+     dest.label, dest.lat, dest.lng, Math.round(km * 100) / 100, price, s.farePerKm, payment]
+  );
+  res.status(201).json(ridePublic(rows[0]));
+}));
+
+/** Acompanhamento da corrida (passageiro). No fim da corrida, devolve
+ *  também os dados do pagamento: Pix com QR Code e copia-e-cola, ou
+ *  o valor em dinheiro. */
+app.get('/api/rides/:id', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM rides WHERE id = $1', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Corrida não encontrada.' });
+  const s = await getSettings();
+  const pub = ridePublic(rows[0]);
+  pub.driver = { name: s.driverName, vehicle: s.vehicle };
+  if (rows[0].status === 'finished') {
+    pub.payment = {
+      method: rows[0].payment_method,
+      amount: Number(rows[0].price),
+      status: rows[0].payment_status,
+    };
+    if (rows[0].payment_method === 'pix' && s.pixKey) {
+      const payload = pixPayload(s.pixKey, rows[0].price, s.driverName);
+      pub.payment.pixKey = s.pixKey;
+      pub.payment.pixPayload = payload;
+      pub.payment.qr = await QRCode.toDataURL(payload);
+    }
+  }
+  res.json(pub);
+}));
+
+/** Passageiro cancela enquanto ainda está aguardando. */
+app.post('/api/rides/:id/cancel', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM rides WHERE id = $1', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Corrida não encontrada.' });
+  if (rows[0].status !== 'requested') {
+    return res.status(400).json({ error: 'Essa corrida já foi aceita, não dá mais pra cancelar por aqui.' });
+  }
+  await pool.query("UPDATE rides SET status = 'cancelled' WHERE id = $1", [req.params.id]);
+  res.json({ ok: true });
+}));
+
+/* ------------------------------------------------------------------ */
+/* Login do dono (motorista + ADM usam a mesma senha)                   */
+/* ------------------------------------------------------------------ */
+
+app.post('/api/admin/login', asyncHandler(async (req, res) => {
+  const senha = String((req.body && req.body.password) || '');
+  const hash = await getPasswordHash();
+  if (!safeEqual(sha256(senha), hash)) return res.status(401).json({ error: 'Senha errada.' });
+  const token = signToken({ role: 'owner', exp: Date.now() + 30 * 24 * 3600 * 1000 });
+  res.json({ token });
+}));
+
+/* ------------------------------------------------------------------ */
+/* Tela do motorista (só o dono)                                       */
+/* ------------------------------------------------------------------ */
+
+/** Corridas aguardando + corrida ativa dele. */
+app.get('/api/driver/rides', requireOwner, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    "SELECT * FROM rides WHERE status IN ('requested','accepted','arrived','on_trip') ORDER BY created_at"
+  );
+  res.json(rows.map(rideOut));
+}));
+
+/** Aceitar a corrida. */
+app.post('/api/driver/rides/:id/accept', requireOwner, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM rides WHERE id = $1', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Corrida não encontrada.' });
+  if (rows[0].status !== 'requested') {
+    return res.status(409).json({ error: 'Essa corrida já não está aguardando.' });
+  }
+  const upd = await pool.query(
+    "UPDATE rides SET status = 'accepted', accepted_at = NOW() WHERE id = $1 RETURNING *",
+    [req.params.id]
+  );
+  res.json(rideOut(upd.rows[0]));
+}));
+
+/** Recusar: a corrida volta a ficar aguardando. */
+app.post('/api/driver/rides/:id/refuse', requireOwner, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM rides WHERE id = $1', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Corrida não encontrada.' });
+  if (rows[0].status !== 'requested') {
+    return res.status(409).json({ error: 'Essa corrida já não está aguardando.' });
+  }
+  // Volta a aguardar: o passageiro continua esperando e pode cancelar.
+  res.json(rideOut(rows[0]));
+}));
+
+/** Cheguei no cliente. */
+app.post('/api/driver/rides/:id/arrived', requireOwner, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM rides WHERE id = $1', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Corrida não encontrada.' });
+  if (rows[0].status !== 'accepted') {
+    return res.status(409).json({ error: 'Só dá pra marcar chegada numa corrida aceita.' });
+  }
+  const upd = await pool.query(
+    "UPDATE rides SET status = 'arrived', arrived_at = NOW() WHERE id = $1 RETURNING *",
+    [req.params.id]
+  );
+  res.json(rideOut(upd.rows[0]));
+}));
+
+/** Iniciar a corrida (saiu com o passageiro). */
+app.post('/api/driver/rides/:id/start', requireOwner, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM rides WHERE id = $1', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Corrida não encontrada.' });
+  if (rows[0].status !== 'arrived' && rows[0].status !== 'accepted') {
+    return res.status(409).json({ error: 'Essa corrida não está pronta pra iniciar.' });
+  }
+  const upd = await pool.query(
+    "UPDATE rides SET status = 'on_trip', started_at = NOW() WHERE id = $1 RETURNING *",
+    [req.params.id]
+  );
+  res.json(rideOut(upd.rows[0]));
+}));
+
+/** Finalizar a corrida. O pagamento NÃO é confirmado aqui: ele fica
+ *  pendente até o motorista confirmar que recebeu (botão
+ *  "Pagamento recebido"), depois que o passageiro paga no fim. */
+app.post('/api/driver/rides/:id/finish', requireOwner, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM rides WHERE id = $1', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Corrida não encontrada.' });
+  if (!['accepted', 'arrived', 'on_trip'].includes(rows[0].status)) {
+    return res.status(409).json({ error: 'Essa corrida não pode ser finalizada.' });
+  }
+  const upd = await pool.query(
+    "UPDATE rides SET status = 'finished', finished_at = NOW() WHERE id = $1 RETURNING *",
+    [req.params.id]
+  );
+  res.json(rideOut(upd.rows[0]));
+}));
+
+/** Motorista confirma que recebeu o pagamento (só depois do fim da corrida). */
+app.post('/api/driver/rides/:id/paid', requireOwner, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM rides WHERE id = $1', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Corrida não encontrada.' });
+  if (rows[0].status !== 'finished') {
+    return res.status(409).json({ error: 'Só dá pra confirmar o pagamento depois que a corrida termina.' });
+  }
+  if (rows[0].payment_status === 'paid') return res.json(rideOut(rows[0]));
+  const upd = await pool.query(
+    "UPDATE rides SET payment_status = 'paid' WHERE id = $1 RETURNING *",
+    [req.params.id]
+  );
+  res.json(rideOut(upd.rows[0]));
+}));
+
+/* ------------------------------------------------------------------ */
+/* Painel do dono (ADM)                                                */
+/* ------------------------------------------------------------------ */
+
+app.get('/api/admin/settings', requireOwner, asyncHandler(async (req, res) => {
+  res.json(await getSettings());
+}));
+
+app.put('/api/admin/settings', requireOwner, asyncHandler(async (req, res) => {
+  const b = req.body || {};
+  const fare = Number(b.farePerKm);
+  if (b.farePerKm !== undefined && !(fare > 0 && fare < 100)) {
+    return res.status(400).json({ error: 'Tarifa inválida.' });
+  }
+  const upserts = [];
+  if (b.farePerKm !== undefined) upserts.push(['fare_per_km', String(fare)]);
+  if (typeof b.appName === 'string' && b.appName.trim()) upserts.push(['app_name', b.appName.trim()]);
+  if (typeof b.driverName === 'string') upserts.push(['driver_name', b.driverName.trim()]);
+  if (typeof b.vehicle === 'string') upserts.push(['vehicle', b.vehicle.trim()]);
+  if (typeof b.pixKey === 'string') upserts.push(['pix_key', b.pixKey.trim()]);
+  for (const [k, v] of upserts) {
+    await pool.query(
+      'INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = $2',
+      [k, v]
+    );
+  }
+  if (typeof b.newPassword === 'string' && b.newPassword.length >= 4) {
+    await pool.query(
+      "INSERT INTO settings (key, value) VALUES ('password_hash', $1) ON CONFLICT (key) DO UPDATE SET value = $1",
+      [sha256(b.newPassword)]
+    );
+  }
+  res.json(await getSettings());
+}));
+
+app.get('/api/admin/rides', requireOwner, asyncHandler(async (req, res) => {
+  const date = req.query.date || nowInTZ().date;
+  const { rows } = await pool.query(
+    'SELECT * FROM rides WHERE ride_date = $1 ORDER BY created_at DESC',
+    [date]
+  );
+  res.json(rows.map(rideOut));
+}));
+
+app.get('/api/admin/reports', requireOwner, asyncHandler(async (req, res) => {
+  const date = req.query.date || nowInTZ().date;
+  const { rows } = await pool.query(
+    "SELECT * FROM rides WHERE ride_date = $1 AND status = 'finished' ORDER BY created_at",
+    [date]
+  );
+  const total = rows.reduce((s, r) => s + Number(r.price), 0);
+  const toReceive = rows.filter((r) => r.payment_status === 'pending')
+    .reduce((s, r) => s + Number(r.price), 0);
+  const byPayment = {};
+  for (const r of rows) byPayment[r.payment_method] = (byPayment[r.payment_method] || 0) + Number(r.price);
+  res.json({
+    date,
+    total: Math.round(total * 100) / 100,
+    amountToReceive: Math.round(toReceive * 100) / 100,
+    rideCount: rows.length,
+    byPayment,
+    rides: rows.map(rideOut),
+  });
+}));
+
+/* ------------------------------------------------------------------ */
+/* Erros e boot                                                         */
+/* ------------------------------------------------------------------ */
+
+app.use((err, req, res, next) => {
+  // eslint-disable-next-line no-console
+  console.error(err);
+  res.status(500).json({ error: 'Erro no servidor.' });
+});
+
+async function main() {
+  await initDb();
+  app.listen(PORT, () => {
+    // eslint-disable-next-line no-console
+    console.log(`Cumpadi Rides no ar na porta ${PORT}`);
+  });
+}
+
+if (require.main === module) main();
+
+module.exports = { app, pool, initDb, haversineKm, priceForKm };
