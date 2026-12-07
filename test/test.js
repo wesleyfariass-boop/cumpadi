@@ -11,7 +11,7 @@ function ok(cond, label) {
 }
 
 async function main() {
-  // Troca o Pool do 'pg' pelo da pg-mem antes de carregar o server.js.
+  // Troca o Pool do 'pg' pelo da pg-mem antes de carregar o cumpadi.js.
   const db = newDb();
   const pgMem = db.adapters.createPg();
   const pgPath = require.resolve('pg');
@@ -20,7 +20,7 @@ async function main() {
     exports: { ...require('pg'), Pool: pgMem.Pool },
   };
 
-  const { app, initDb, haversineKm, priceForKm } = require('../server.js');
+  const { app, initDb, haversineKm, priceForKm } = require('../cumpadi.js');
   await initDb();
   const server = await new Promise((res) => {
     const s = app.listen(0, () => res(s));
