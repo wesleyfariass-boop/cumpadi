@@ -5,7 +5,8 @@ const BRL = (v) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', c
 
 let minhaLocal = null;      // {lat, lng} do GPS
 let estimativa = null;      // {origin, destination, km, price}
-let fotoDataUrl = null;     // foto do passageiro (opcional), já redimensionada
+let fotoDataUrl = null;     // foto de PERFIL do passageiro (opcional), já redimensionada
+let perfilAtual = null;     // pré-cadastro salvo: {nome, fone, foto, endereco}
 let corridaId = localStorage.getItem('cumpadi-corrida') || null;
 let timer = null;
 
@@ -45,6 +46,10 @@ function processarFoto(file) {
     const prev = $('#fotoPreview');
     prev.src = fotoDataUrl;
     $('#fotoBox').classList.remove('hidden');
+    // A foto é a foto de PERFIL: uma vez escolhida, ela já fica salva
+    // no cadastro e é usada em toda corrida — não precisa escolher de
+    // novo. O campo some e só volta com "Trocar foto".
+    $('#foto').classList.add('hidden');
   };
   img.onerror = () => { URL.revokeObjectURL(url); msg('Não consegui ler essa foto. Tente outra.'); };
   img.src = url;
@@ -55,12 +60,130 @@ $('#foto').addEventListener('change', (e) => {
   if (f) processarFoto(f);
 });
 
+$('#btnTrocarFoto').onclick = () => {
+  $('#foto').classList.remove('hidden');
+  $('#foto').click();
+};
+
 $('#btnRemoverFoto').onclick = () => {
   fotoDataUrl = null;
+  if (perfilAtual) perfilAtual.foto = null;
   $('#foto').value = '';
+  $('#foto').classList.remove('hidden');
   $('#fotoPreview').src = '';
   $('#fotoBox').classList.add('hidden');
 };
+
+/* ------------------------------------------------------------------ */
+/* Pré-cadastro do passageiro: nome, WhatsApp, foto de perfil e        */
+/* endereço (o endereço de casa, que vira a origem da próxima         */
+/* corrida). Salvo no aparelho (localStorage) e, quando ele pede uma   */
+/* corrida, também no servidor por WhatsApp — pra restaurar o          */
+/* cadastro num aparelho novo. Sem login e sem senha: o cadastro é     */
+/* opcional, e quem não salva pede a corrida digitando tudo, como      */
+/* antes.                                                              */
+/* ------------------------------------------------------------------ */
+
+function lerPerfilSalvo() {
+  try {
+    const p = JSON.parse(localStorage.getItem('cumpadi-perfil') || 'null');
+    if (p && typeof p === 'object') return p;
+  } catch { /* perfil corrompido: ignora */ }
+  // Migração das chaves antigas (só nome e WhatsApp).
+  const nome = localStorage.getItem('cumpadi-nome');
+  const fone = localStorage.getItem('cumpadi-fone');
+  if (nome || fone) return { nome: nome || '', fone: fone || '', foto: null, endereco: '' };
+  return null;
+}
+
+/* Salva o cadastro com o que está no formulário agora. O endereço
+ * salvo é o que ele digitou em "De onde você sai?" — se ele usou o
+ * GPS, o endereço antigo é mantido (o GPS não é endereço de casa). */
+function salvarPerfil() {
+  const nome = $('#nome').value.trim();
+  const fone = $('#fone').value.trim();
+  if (!nome || fone.replace(/\D/g, '').length < 10) return false;
+  const endereco = (!minhaLocal && $('#origem').value.trim())
+    ? $('#origem').value.trim()
+    : (perfilAtual && perfilAtual.endereco) || '';
+  const p = { nome, fone, foto: fotoDataUrl || (perfilAtual && perfilAtual.foto) || null, endereco };
+  localStorage.setItem('cumpadi-perfil', JSON.stringify(p));
+  localStorage.removeItem('cumpadi-nome');
+  localStorage.removeItem('cumpadi-fone');
+  perfilAtual = p;
+  $('#perfilBox').classList.remove('hidden');
+  return true;
+}
+
+/* Preenche o formulário com o cadastro salvo (nome, WhatsApp, foto
+ * de perfil e endereço como origem). Não sobrescreve o que ele já
+ * digitou. */
+function aplicarPerfil() {
+  const p = lerPerfilSalvo();
+  perfilAtual = p;
+  if (!p) return;
+  if (p.nome && !$('#nome').value.trim()) $('#nome').value = p.nome;
+  if (p.fone && !$('#fone').value.trim()) $('#fone').value = p.fone;
+  if (p.endereco && !$('#origem').value.trim()) $('#origem').value = p.endereco;
+  if (p.foto) {
+    fotoDataUrl = p.foto;
+    $('#fotoPreview').src = p.foto;
+    $('#fotoBox').classList.remove('hidden');
+    $('#foto').classList.add('hidden');
+  }
+  $('#salvarDados').checked = true;
+  $('#perfilBox').classList.remove('hidden');
+}
+
+$('#btnEditarPerfil').onclick = () => {
+  $('#foto').classList.remove('hidden');
+  $('#nome').focus();
+  msg('Edite seus dados e peça a corrida — eles serão salvos de novo.', true);
+};
+
+$('#btnApagarPerfil').onclick = () => {
+  localStorage.removeItem('cumpadi-perfil');
+  localStorage.removeItem('cumpadi-nome');
+  localStorage.removeItem('cumpadi-fone');
+  perfilAtual = null;
+  fotoDataUrl = null;
+  minhaLocal = null;
+  $('#nome').value = '';
+  $('#fone').value = '';
+  $('#origem').value = '';
+  $('#origem').disabled = false;
+  $('#foto').value = '';
+  $('#foto').classList.remove('hidden');
+  $('#fotoPreview').src = '';
+  $('#fotoBox').classList.add('hidden');
+  $('#perfilBox').classList.add('hidden');
+  $('#salvarDados').checked = false;
+  msg('Seus dados foram apagados deste aparelho.');
+};
+
+/* Sem cadastro salvo neste aparelho, tenta restaurar pelo WhatsApp
+ * no servidor quando ele digita o número: se já pediu corrida
+ * antes, o cadastro volta sozinho. Só preenche o que está vazio. */
+let perfilBuscado = '';
+$('#fone').addEventListener('change', async () => {
+  const fone = $('#fone').value.replace(/\D/g, '');
+  if (fone.length < 10 || perfilBuscado === fone || lerPerfilSalvo()) return;
+  perfilBuscado = fone;
+  try {
+    const p = await api(`/api/public/profile?phone=${fone}`);
+    if (!p || !p.name) return;
+    if (!$('#nome').value.trim()) $('#nome').value = p.name;
+    if (p.photo && !fotoDataUrl) {
+      fotoDataUrl = p.photo;
+      $('#fotoPreview').src = p.photo;
+      $('#fotoBox').classList.remove('hidden');
+      $('#foto').classList.add('hidden');
+    }
+    if (p.address && !$('#origem').value.trim()) $('#origem').value = p.address;
+    salvarPerfil();
+    msg('Achei seu cadastro ✓ — confira seus dados.', true);
+  } catch (e) { /* sem cadastro no servidor: nada a fazer */ }
+});
 
 $('#btnLocal').onclick = () => {
   if (!navigator.geolocation) { msg('Seu celular não tem localização. Digite o endereço.'); return; }
@@ -97,6 +220,11 @@ $('#btnPedir').onclick = async () => {
   const fone = $('#fone').value.trim();
   if (!nome || fone.replace(/\D/g, '').length < 10) { msg('Informe seu nome e um WhatsApp válido.'); return; }
   if (!estimativa) { msg('Toque em "Ver preço" primeiro.'); return; }
+  // O endereço que vai pro cadastro é o que ele digitou como origem;
+  // se usou o GPS, manda o endereço já salvo (o GPS não é endereço).
+  const enderecoEnvio = (!minhaLocal && $('#origem').value.trim())
+    ? $('#origem').value.trim()
+    : (perfilAtual && perfilAtual.endereco) || '';
   try {
     const r = await api('/api/rides', {
       method: 'POST',
@@ -105,12 +233,13 @@ $('#btnPedir').onclick = async () => {
         origin: pontoOrigem(), destination: { text: $('#destino').value.trim() },
         payment: $('#pagamento').value,
         ...(fotoDataUrl ? { photo: fotoDataUrl } : {}),
+        ...(enderecoEnvio ? { address: enderecoEnvio } : {}),
       }),
     });
     corridaId = r.id;
     localStorage.setItem('cumpadi-corrida', String(r.id));
-    localStorage.setItem('cumpadi-nome', nome);
-    localStorage.setItem('cumpadi-fone', fone);
+    // Pré-cadastro: só salva quando ele marcou a caixa.
+    if ($('#salvarDados').checked) salvarPerfil();
     $('#formCard').classList.add('hidden');
     $('#acompCard').classList.remove('hidden');
     acompanhar();
@@ -200,22 +329,27 @@ $('#btnNova').onclick = () => {
   localStorage.removeItem('cumpadi-corrida');
   corridaId = null;
   fotoDataUrl = null;
+  minhaLocal = null;
   $('#foto').value = '';
   $('#fotoPreview').src = '';
   $('#fotoBox').classList.add('hidden');
+  $('#foto').classList.remove('hidden');
+  $('#origem').value = '';
+  $('#origem').disabled = false;
   $('#acompCard').classList.add('hidden');
   $('#formCard').classList.remove('hidden');
   $('#precoBox').classList.add('hidden');
   estimativa = null;
   msg('');
+  // Volta com o cadastro salvo já preenchido (nome, WhatsApp, foto
+  // de perfil e endereço como origem) — sem pedir tudo de novo.
+  aplicarPerfil();
 };
 
 // Se já tem uma corrida em andamento, volta direto pro acompanhamento.
 (function init() {
-  const nome = localStorage.getItem('cumpadi-nome');
-  const fone = localStorage.getItem('cumpadi-fone');
-  if (nome) $('#nome').value = nome;
-  if (fone) $('#fone').value = fone;
+  // Pré-cadastro: preenche nome, WhatsApp, foto de perfil e endereço.
+  aplicarPerfil();
   if (corridaId) {
     $('#formCard').classList.add('hidden');
     $('#acompCard').classList.remove('hidden');

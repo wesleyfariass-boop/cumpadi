@@ -49,6 +49,9 @@ nav.baixo a.ativo { color: #d92323; }
 .foto-passageiro { width: 64px; height: 64px; object-fit: cover; border-radius: 50%; border: 2px solid #d92323; flex-shrink: 0; }
 .foto-mini { width: 40px; height: 40px; object-fit: cover; border-radius: 8px; flex-shrink: 0; }
 .foto-preview { width: 96px; height: 96px; object-fit: cover; border-radius: 50%; border: 2px solid #2fbf71; display: block; margin: 8px 0 4px; }
+/* Pré-cadastro: o checkbox "salvar meus dados" fica na mesma linha. */
+.check { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.check input { width: auto; }
 .btn.selecionado { outline: 3px solid #1c1a17; outline-offset: 2px; }
 .muted { color: #6f6a5e; font-size: 14px; }
 .alerta { border: 2px solid #d92323; background: #fff; border-radius: 14px; padding: 14px; margin-bottom: 12px; animation: pisca 1s infinite alternate; }

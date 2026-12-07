@@ -18,11 +18,17 @@
     <input id="nome" placeholder="Ex.: Maria Silva" autocomplete="name">
     <label>Seu WhatsApp</label>
     <input id="fone" placeholder="(82) 99999-9999" inputmode="tel" autocomplete="tel">
-    <label>Sua foto (opcional) — pra o motorista te reconhecer</label>
+    <label>Sua foto de perfil — pra o motorista te reconhecer</label>
     <input id="foto" type="file" accept="image/*" capture="user">
     <div id="fotoBox" class="hidden">
       <img id="fotoPreview" class="foto-preview" alt="Sua foto">
+      <button class="btn branco pequeno" id="btnTrocarFoto" type="button">Trocar foto</button>
       <button class="btn branco pequeno" id="btnRemoverFoto" type="button">✕ Tirar foto</button>
+    </div>
+    <div id="perfilBox" class="hidden">
+      <div class="ok">✅ Seus dados estão salvos neste aparelho — nome, WhatsApp, foto e endereço.</div>
+      <button class="btn branco pequeno" id="btnEditarPerfil" type="button">Editar meus dados</button>
+      <button class="btn branco pequeno" id="btnApagarPerfil" type="button">Apagar meus dados</button>
     </div>
     <label>De onde você sai?</label>
     <input id="origem" placeholder="Rua, número e bairro">
@@ -34,6 +40,7 @@
       <option value="dinheiro">Dinheiro</option>
       <option value="pix">Pix</option>
     </select>
+    <label class="check"><input type="checkbox" id="salvarDados"> Salvar meus dados pra próxima vez (nome, WhatsApp, foto e endereço)</label>
     <button class="btn vermelho" id="btnPreco">Ver preço</button>
     <div id="precoBox" class="hidden">
       <div class="preco"><span id="precoValor"></span><small id="precoDetalhe"></small></div>
