@@ -10,13 +10,25 @@
  *    Funciona também com o Postgres do Supabase (SSL já tratado no Pool).
  *  - Vercel (grátis): a entrada serverless é api/index.js, que importa
  *    este app sem escutar porta; ver vercel.json e o README.
- *    ATENÇÃO: este arquivo NÃO pode se chamar server.js (nem app.js ou
- *    index.js na raiz): a Vercel detecta sozinha um arquivo com esse
- *    nome que importa o Express e o usa como entrada do projeto,
- *    ignorando api/ — e como ele exporta um objeto (e não o app como
- *    função), toda requisição caía em 500 FUNCTION_INVOCATION_FAILED
- *    ("Invalid export found in module '/var/task/server.js'").
- *    Por isso o app vive em cumpadi.js, nome que a Vercel não detecta.
+ *    ATENÇÃO — como a Vercel trata este arquivo (mecanismo real,
+ *    confirmado pelos logs ao vivo):
+ *    O projeto está com o Framework Preset "Express" no painel da
+ *    Vercel, e a detecção de Express da Vercel usa o campo "main" do
+ *    package.json como entrada do servidor. Ela carrega esse arquivo
+ *    como função serverless e exige que o export padrão seja uma
+ *    função (o app Express) ou um servidor. A primeira versão se
+ *    chamava server.js e exportava um objeto — 500 em "/" com
+ *    "Invalid export found in module '/var/task/server.js'". Renomear
+ *    para cumpadi.js NÃO adiantou: o erro só mudou para
+ *    "/var/task/cumpadi.js", porque a detecção segue o "main", não o
+ *    nome do arquivo. Por isso a correção é tripla: (1) o package.json
+ *    NÃO tem mais campo "main"; (2) o export padrão deste arquivo É
+ *    o próprio app Express (uma função), com pool/initDb/etc. pendurados
+ *    nele como propriedades, então mesmo que a Vercel carregue este
+ *    arquivo direto ele funciona; (3) no painel da Vercel, mudar o
+ *    Framework Preset para "Other" (Settings → General), para a Vercel
+ *    não tratar o projeto como Express e só construir api/index.js.
+ *    Não adianta renomear o arquivo de novo — o gatilho é o "main".
  *
  * Regras de negócio (confirmadas pelo dono):
  *  - Só ele dirige: não há cadastro de motorista, nem oferta para vários.
@@ -63,6 +75,33 @@ const pool = new Pool({
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+
+/* Inicialização preguiçosa do banco, só nas rotas /api.
+ * O Railway chama initDb() no boot (main), e api/index.js chama antes
+ * de repassar a requisição — mas se a Vercel algum dia carregar este
+ * arquivo direto como entrada (preset Express), nenhuma dessas duas
+ * chamadas acontece. Este middleware garante que as tabelas existam
+ * antes da primeira rota de API, em qualquer entrada: a promise é
+ * memorizada, então inicializações concorrentes viram uma só, e se
+ * falhar ela é descartada para tentar de novo na próxima requisição.
+ * Fica só em /api para as páginas estáticas não dependerem do banco. */
+let dbReady = null;
+function ensureDb(req, res, next) {
+  if (!dbReady) {
+    dbReady = initDb().catch((err) => { dbReady = null; throw err; });
+  }
+  dbReady.then(() => next()).catch(next);
+}
+app.use('/api', ensureDb);
+
+/* Páginas do motorista e do ADM. Os links de navegação de todas as
+ * páginas apontam para /motorista e /admin (sem .html), e o
+ * express.static sozinho NÃO resolve esses caminhos — ele só serve o
+ * arquivo exato (/motorista.html). Sem estas rotas, /motorista e
+ * /admin davam 404 e as telas do motorista e do ADM eram
+ * inalcançáveis pelos próprios links do app. */
+app.get('/motorista', (req, res) => res.sendFile(path.join(__dirname, 'public', 'motorista.html')));
+app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
 
 /* ------------------------------------------------------------------ */
 /* Utilidades                                                          */
@@ -208,7 +247,7 @@ function crc16ccitt(str) {
 /* Banco: tabelas + seed                                               */
 /* ------------------------------------------------------------------ */
 
-async function initDb() {
+async function initDbReal() {
   // Na Vercel, vários "cold starts" podem rodar este DDL ao mesmo tempo
   // contra o mesmo Postgres. O `CREATE TABLE IF NOT EXISTS` não é
   // atômico entre sessões: duas criando a tabela juntas colidem no
@@ -262,6 +301,23 @@ async function initDb() {
       ('password_hash', $1)
     ON CONFLICT (key) DO NOTHING;
   `, [sha256(ADMIN_PASSWORD)]);
+}
+
+/* initDb() é memorizado por processo: a primeira chamada executa o DDL
+ * e o seed, as seguintes devolvem a mesma promise. Isso importa por
+ * dois motivos: (1) no serverless, api/index.js e o middleware
+ * ensureDb chamariam initDb ao mesmo tempo num cold start — sem a
+ * memoização, dois DDLs concorrentes colidiriam no catálogo do
+ * Postgres; (2) o pg-mem dos testes não aceita rodar o mesmo
+ * CREATE TABLE IF NOT EXISTS duas vezes (a segunda explode com
+ * "NotSupported" nos constraints). Se falhar, a promise é descartada
+ * para a próxima chamada tentar de novo. */
+let dbInitPromise = null;
+async function initDb() {
+  if (!dbInitPromise) {
+    dbInitPromise = initDbReal().catch((err) => { dbInitPromise = null; throw err; });
+  }
+  return dbInitPromise;
 }
 
 async function getSettings() {
@@ -647,4 +703,17 @@ async function main() {
 
 if (require.main === module) main();
 
-module.exports = { app, pool, initDb, haversineKm, priceForKm };
+/* O export padrão É o próprio app Express — e um app Express é uma
+ * função. A Vercel exige que o arquivo de entrada do projeto exporte
+ * uma função ou um servidor; exportar um objeto simples ({ app, ... })
+ * fazia TODA requisição cair em 500 FUNCTION_INVOCATION_FAILED com
+ * "Invalid export found in module". As outras coisas (pool, initDb,
+ * haversineKm, priceForKm) vão penduradas no app como propriedades,
+ * então os imports existentes — `const { app, initDb } = require(...)`
+ * no teste e em api/index.js — continuam funcionando sem mudança. */
+module.exports = app;
+module.exports.app = app;
+module.exports.pool = pool;
+module.exports.initDb = initDb;
+module.exports.haversineKm = haversineKm;
+module.exports.priceForKm = priceForKm;

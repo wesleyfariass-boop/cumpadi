@@ -65,6 +65,9 @@ Rota gratuita quando o Railway não deixa criar projeto novo:
 3. **Vercel** (https://vercel.com, login com o Google, plano Hobby):
    importe o repositório. Não precisa mudar nada de build — a Vercel
    detecta o Node e usa `api/index.js` como função serverless.
+   Importante: em Settings → General → **Framework Preset**, deixe
+   **"Other"** (não "Express") — com o preset Express a Vercel tenta
+   usar o arquivo da raiz como entrada e a página inicial cai em 500.
 4. Em Settings → Environment Variables do projeto na Vercel, adicione:
    - `DATABASE_URL` = a connection string do Supabase (a URI, com a
      senha do banco);
@@ -80,9 +83,15 @@ Rota gratuita quando o Railway não deixa criar projeto novo:
 > Railway continua funcionando do mesmo jeito de antes — nada mudou
 > pra ele (`node cumpadi.js`, `railway.json` e `Dockerfile` intactos).
 >
-> Não renomeie `cumpadi.js` para `server.js`: a Vercel detecta sozinha
-> um `server.js` na raiz que importa o Express e o usa como entrada do
-> projeto, ignorando `api/` — e a página inicial caía em 500 por isso.
+> Sobre o 500 que a página inicial dava na Vercel: a Vercel estava
+> carregando o arquivo da raiz como entrada do projeto porque o
+> package.json tinha o campo `"main"` e o projeto estava com o
+> Framework Preset "Express" — e o arquivo exportava um objeto, não
+> o app como função. A correção foi: tirar o `"main"` do package.json,
+> exportar o próprio app Express como export padrão de `cumpadi.js`
+> e, no painel da Vercel, mudar o Framework Preset para **"Other"**
+> (Settings → General → Framework Preset). Renomear o arquivo não
+> resolve — o gatilho é o `"main"`, não o nome.
 
 ## Rodar local
 

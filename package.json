@@ -2,7 +2,6 @@
   "name": "cumpadi-rides",
   "version": "1.0.0",
   "description": "Cumpadi — app de corridas de passageiro (tipo 99), só o dono dirige. Preço por km, Postgres (Railway).",
-  "main": "cumpadi.js",
   "directories": {
     "test": "test"
   },
