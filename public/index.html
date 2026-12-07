@@ -17,7 +17,8 @@
     <h1>CUMPADI <span>• Corridas</span></h1>
   </div>
   <p>Corrida de passageiro na cidade — R$ 2,00 por km</p>
-  <button class="btn verde hidden" id="btnInstalar" type="button">📲 Instalar aplicativo na tela inicial</button>
+  <button class="btn verde" id="btnInstalar" type="button">📲 Instalar aplicativo na tela inicial</button>
+  <p id="instalarAjuda" class="muted hidden">Para instalar: abra este site no aplicativo do Chrome, toque nos três pontinhos no canto superior direito e depois em “Adicionar à tela inicial” ou “Instalar app”.</p>
 </header>
 <main>
   <div class="card" id="formCard">
@@ -120,19 +121,21 @@
   }
   var instalarEvt = null;
   var btnInstalar = document.getElementById('btnInstalar');
+  var instalarAjuda = document.getElementById('instalarAjuda');
   window.addEventListener('beforeinstallprompt', function (e) {
     e.preventDefault();
     instalarEvt = e;
-    if (btnInstalar) btnInstalar.classList.remove('hidden');
   });
   if (btnInstalar) {
     btnInstalar.addEventListener('click', function () {
-      if (!instalarEvt) return;
-      instalarEvt.prompt();
-      instalarEvt.userChoice.then(function () {
-        instalarEvt = null;
-        btnInstalar.classList.add('hidden');
-      });
+      if (instalarEvt) {
+        instalarEvt.prompt();
+        instalarEvt.userChoice.then(function () {
+          instalarEvt = null;
+        });
+      } else if (instalarAjuda) {
+        instalarAjuda.classList.remove('hidden');
+      }
     });
   }
 </script>
