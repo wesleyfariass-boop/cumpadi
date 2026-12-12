@@ -80,6 +80,15 @@ $('#btnPassageiros').onclick = () => {
   $('#btnPassageiros').textContent = abrir ? 'Esconder lista' : 'Ver lista';
 };
 
+/* A lista de pontos fica escondida atrás do botão "Ver pontos",
+ * igual à lista de passageiros, pra não ocupar a tela. */
+$('#btnPontos').onclick = () => {
+  const el = $('#listaPontos');
+  const abrir = el.classList.contains('hidden');
+  el.classList.toggle('hidden', !abrir);
+  $('#btnPontos').textContent = abrir ? 'Esconder pontos' : 'Ver pontos';
+};
+
 /* Pontos de referência: o dono cadastra um lugar conhecido (nome
  * + endereço) e ele aparece na lista do passageiro. Os pontos da
  * lista inicial não têm botão de remover — só os cadastrados. */
