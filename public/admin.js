@@ -26,16 +26,19 @@ const STATUS = {
 
 async function carregar() {
   try {
-    const [rel, rides, cfg, pts] = await Promise.all([
+    const [rel, rides, cfg, pts, pass] = await Promise.all([
       api('/api/admin/reports'),
       api('/api/admin/rides'),
       api('/api/admin/settings'),
       api('/api/admin/points'),
+      api('/api/admin/passengers'),
     ]);
     pintarPontos(pts);
-    $('#kDiario').textContent = BRL(rel.daily);
-    $('#kSemanal').textContent = BRL(rel.weekly);
-    $('#kMensal').textContent = BRL(rel.monthly);
+    pintarPassageiros(pass);
+    $('#kTotal').textContent = BRL(rel.total);
+    $('#kCorridas').textContent = rel.rideCount;
+    $('#kPag').textContent = (Object.entries(rel.byPayment).map(([k, v]) => `${k === 'pix' ? 'Pix' : 'Dinheiro'}: ${BRL(v)}`).join(' · ') || 'Sem corridas finalizadas hoje.')
+      + (rel.amountToReceive > 0 ? ` · A receber: ${BRL(rel.amountToReceive)}` : '');
     $('#listaCorridas').innerHTML = rides.length ? rides.map((r) => {
       const [txt, cls] = STATUS[r.status] || [r.status, 'cinza'];
       const foto = r.photo ? `<img src="${r.photo}" alt="Foto do passageiro" class="foto-mini">` : '';
@@ -52,6 +55,30 @@ async function carregar() {
     if (String(e.message).includes('Não autorizado')) sair();
   }
 }
+
+/* Passageiros cadastrados: a lista fica escondida e só aparece
+ * quando o dono toca em "Ver lista", pra não ocupar a tela. */
+function pintarPassageiros(pass) {
+  const total = $('#totalPassageiros');
+  const el = $('#listaPassageiros');
+  if (!total || !el || !pass) return;
+  total.textContent = `(${pass.accounts} com conta)`;
+  el.innerHTML = pass.passengers.length ? pass.passengers.map((p) => {
+    const foto = p.photo ? `<img src="${p.photo}" alt="Foto do passageiro" class="foto-mini">` : '';
+    const selo = p.hasAccount
+      ? '<span class="pill aceito">COM CONTA</span>'
+      : '<span class="pill cinza">CONVIDADO</span>';
+    return `<div class="corrida"><h3>${p.name} ${selo}</h3>
+      <p class="foto-linha">${foto}<span>${p.phone}${p.address ? ` · ${p.address}` : ''}</span></p></div>`;
+  }).join('') : '<p class="muted">Ninguém se cadastrou ainda.</p>';
+}
+
+$('#btnPassageiros').onclick = () => {
+  const el = $('#listaPassageiros');
+  const abrir = el.classList.contains('hidden');
+  el.classList.toggle('hidden', !abrir);
+  $('#btnPassageiros').textContent = abrir ? 'Esconder lista' : 'Ver lista';
+};
 
 /* Pontos de referência: o dono cadastra um lugar conhecido (nome
  * + endereço) e ele aparece na lista do passageiro. Os pontos da
@@ -104,48 +131,6 @@ $('#btnAddPonto').onclick = async () => {
     carregar();
   } catch (e) {
     $('#msgPonto').innerHTML = `<div class="erro">${e.message}</div>`;
-  }
-};
-
-/* Histórico: fica escondido e só aparece quando o dono aperta
- * "Ver histórico". Aperta de novo pra esconder. */
-let historicoAberto = false;
-$('#btnVerHistorico').onclick = async () => {
-  historicoAberto = !historicoAberto;
-  $('#btnVerHistorico').textContent = historicoAberto ? 'Esconder histórico' : 'Ver histórico';
-  $('#listaHistorico').classList.toggle('hidden', !historicoAberto);
-  $('#btnApagarHistorico').classList.toggle('hidden', !historicoAberto);
-  if (!historicoAberto) return;
-  try {
-    const hist = await api('/api/admin/history');
-    $('#listaHistorico').innerHTML = hist.length ? hist.map((r) => {
-      const [txt, cls] = STATUS[r.status] || [r.status, 'cinza'];
-      const data = r.date ? ` · ${r.date.split('-').reverse().join('/')}` : '';
-      return `<div class="corrida"><h3>#${r.id} · ${r.passenger.name} <span class="pill ${cls}">${txt}</span></h3>
-        <p>${r.origin.label} → ${r.destination.label}</p>
-        <p>${r.distanceKm} km · <b>${BRL(r.price)}</b> · ${r.paymentMethod === 'pix' ? 'Pix' : 'Dinheiro'}${data}</p></div>`;
-    }).join('') : '<p class="muted">Nenhuma corrida em dias anteriores.</p>';
-  } catch (e) {
-    $('#listaHistorico').innerHTML = `<div class="erro">${e.message}</div>`;
-  }
-};
-
-/* Apagar histórico: apaga as corridas dos dias anteriores (o ganho de
- * cada dia fica guardado, então diário/semanal/mensal não somem).
- * As corridas de hoje ficam. Pede confirmação antes. */
-$('#btnApagarHistorico').onclick = async () => {
-  if (!confirm('Apagar o histórico de corridas dos dias anteriores? As corridas de hoje ficam, e o ganho diário, semanal e mensal não muda.')) return;
-  try {
-    const r = await api('/api/admin/history', { method: 'DELETE' });
-    $('#msgHistorico').innerHTML = `<div class="ok">Histórico apagado (${r.deleted} corridas). Os ganhos continuam guardados.</div>`;
-    historicoAberto = false;
-    $('#btnVerHistorico').textContent = 'Ver histórico';
-    $('#listaHistorico').classList.add('hidden');
-    $('#listaHistorico').innerHTML = '';
-    $('#btnApagarHistorico').classList.add('hidden');
-    carregar();
-  } catch (e) {
-    $('#msgHistorico').innerHTML = `<div class="erro">${e.message}</div>`;
   }
 };
 
