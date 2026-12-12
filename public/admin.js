@@ -69,7 +69,7 @@ function pintarPassageiros(pass) {
       ? '<span class="pill aceito">COM CONTA</span>'
       : '<span class="pill cinza">CONVIDADO</span>';
     return `<div class="corrida"><h3>${p.name} ${selo}</h3>
-      <p class="foto-linha">${foto}<span>${p.phone}${p.address ? ` · ${p.address}` : ''}</span></p></div>`;
+      <p class="foto-linha">${foto}<span>${p.phone}</span></p></div>`;
   }).join('') : '<p class="muted">Ninguém se cadastrou ainda.</p>';
 }
 
